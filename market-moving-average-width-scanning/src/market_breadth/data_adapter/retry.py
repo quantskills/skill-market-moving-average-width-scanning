@@ -35,6 +35,11 @@ def date_chunks(
     return chunks
 
 
+def sdk_date(value: str) -> str:
+    """Normalize a parseable date to the PandaData SDK format."""
+    return pd.Timestamp(value).strftime("%Y%m%d")
+
+
 def symbol_batches(symbols: list[str], *, batch_size: int = 200) -> list[list[str]]:
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
@@ -72,4 +77,4 @@ def _call_with_retry(
     raise AssertionError("retry loop must return or raise")
 
 
-__all__ = ["_call_with_retry", "date_chunks", "symbol_batches"]
+__all__ = ["_call_with_retry", "date_chunks", "sdk_date", "symbol_batches"]

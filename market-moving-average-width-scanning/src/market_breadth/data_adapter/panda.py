@@ -15,7 +15,7 @@ from .normalize import (
     normalize_index_daily,
     normalize_passthrough,
 )
-from .retry import _call_with_retry, date_chunks, symbol_batches
+from .retry import _call_with_retry, date_chunks, sdk_date, symbol_batches
 
 
 benchmark_symbols = {
@@ -56,8 +56,8 @@ class PandaDataGateway:
     def trade_calendar(self, start_date: str, end_date: str) -> pd.DataFrame:
         raw = _call_with_retry(
             panda_data.get_trade_cal,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=sdk_date(start_date),
+            end_date=sdk_date(end_date),
             exchange="SH",
             is_trading_day=1,
         )
@@ -65,7 +65,7 @@ class PandaDataGateway:
 
     def trade_list(self, date: str) -> pd.DataFrame:
         return normalize_passthrough(
-            _call_with_retry(panda_data.get_trade_list, date=date, exchange="SH")
+            _call_with_retry(panda_data.get_trade_list, date=sdk_date(date), exchange="SH")
         )
 
     def stock_daily(self, symbols: list[str], start_date: str, end_date: str) -> pd.DataFrame:
@@ -103,8 +103,8 @@ class PandaDataGateway:
         raw = _call_with_retry(
             panda_data.get_index_weights,
             index_symbol=index_symbol,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=sdk_date(start_date),
+            end_date=sdk_date(end_date),
         )
         return normalize_passthrough(raw)
 

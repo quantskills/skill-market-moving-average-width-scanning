@@ -123,3 +123,46 @@ def test_stock_detail_batches_sorted_symbols_in_groups_of_200(monkeypatch) -> No
     assert calls[1][0] == sorted(set(symbols))[200:400]
     assert calls[2][0] == sorted(set(symbols))[400:]
     assert all(status is None for _, status in calls)
+
+
+def test_trade_calendar_forwards_sdk_date_format(monkeypatch) -> None:
+    calls = []
+
+    def get_trade_cal(**kwargs):
+        calls.append(kwargs)
+        return pd.DataFrame({"trade_date": ["20260811"], "is_trading_day": [1]})
+
+    monkeypatch.setattr(panda_adapter.panda_data, "get_trade_cal", get_trade_cal)
+    PandaDataGateway().trade_calendar("2026-08-01", "20260811")
+
+    assert calls[0]["start_date"] == "20260801"
+    assert calls[0]["end_date"] == "20260811"
+
+
+def test_trade_list_forwards_iso_date_as_sdk_date(monkeypatch) -> None:
+    calls = []
+
+    def get_trade_list(**kwargs):
+        calls.append(kwargs)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(panda_adapter.panda_data, "get_trade_list", get_trade_list)
+    PandaDataGateway().trade_list("2026-08-11")
+
+    assert calls[0]["date"] == "20260811"
+
+
+def test_index_weights_forwards_sdk_date_format(monkeypatch) -> None:
+    calls = []
+
+    def get_index_weights(**kwargs):
+        calls.append(kwargs)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(
+        panda_adapter.panda_data, "get_index_weights", get_index_weights
+    )
+    PandaDataGateway().index_weights("000300.SH", "2026-01-01", "20260811")
+
+    assert calls[0]["start_date"] == "20260101"
+    assert calls[0]["end_date"] == "20260811"
