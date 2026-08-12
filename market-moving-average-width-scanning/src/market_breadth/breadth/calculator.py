@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd
 
 from market_breadth.errors import DataContractError
@@ -21,6 +22,18 @@ def _validate_windows(windows: Sequence[int]) -> tuple[int, ...]:
     return normalized
 
 
+def _reject_null_keys(frame: pd.DataFrame, keys: Sequence[str], label: str) -> None:
+    if frame[list(keys)].isna().any().any():
+        raise DataContractError(f"null {label} keys: {','.join(keys)}")
+
+
+def _validate_boolean_column(values: pd.Series, label: str) -> None:
+    if values.isna().any() or not values.map(
+        lambda value: isinstance(value, (bool, np.bool_))
+    ).all():
+        raise DataContractError(f"{label} must be non-null booleans")
+
+
 def compute_security_mas(prices: pd.DataFrame, windows: Sequence[int]) -> pd.DataFrame:
     """Compute trailing simple moving averages for each security."""
     required = {"date", "symbol", "close"}
@@ -28,8 +41,11 @@ def compute_security_mas(prices: pd.DataFrame, windows: Sequence[int]) -> pd.Dat
         raise DataContractError(f"prices missing required columns: {sorted(required)}")
     windows = _validate_windows(windows)
     out = prices[["date", "symbol", "close"]].copy()
+    _reject_null_keys(out, ("date", "symbol"), "price")
     if out.duplicated(["date", "symbol"]).any():
         raise DataContractError("duplicate price keys: date,symbol")
+    if out["close"].map(lambda value: isinstance(value, (bool, np.bool_))).any():
+        raise DataContractError("close must be numeric")
     try:
         out["close"] = pd.to_numeric(out["close"], errors="raise")
     except (TypeError, ValueError) as exc:
@@ -67,6 +83,9 @@ def aggregate_breadth(
     ):
         raise DataContractError("security_mas missing required columns: ['date', 'symbol']")
     windows = _validate_windows(windows)
+    _reject_null_keys(membership, ("date", "universe", "symbol"), "membership")
+    _validate_boolean_column(membership["included"], "included")
+    _reject_null_keys(security_mas, ("date", "symbol"), "security MA")
     included = membership.loc[membership["included"].eq(True)].copy()
     if included.duplicated(["date", "universe", "symbol"]).any():
         raise DataContractError("duplicate included membership keys: date,universe,symbol")
@@ -114,10 +133,14 @@ def aggregate_breadth(
     ]
     result = pd.DataFrame(rows, columns=columns)
     if not result.empty:
-        assert (result["above_ma_count"] <= result["calculable_count"]).all()
-        assert (result["calculable_count"] <= result["eligible_count"]).all()
-        assert result["breadth"].dropna().between(0, 1).all()
-        assert result["coverage"].between(0, 1).all()
+        if not (result["above_ma_count"] <= result["calculable_count"]).all():
+            raise DataContractError("breadth invariant violated: above_ma_count")
+        if not (result["calculable_count"] <= result["eligible_count"]).all():
+            raise DataContractError("breadth invariant violated: calculable_count")
+        if not result["breadth"].dropna().between(0, 1).all():
+            raise DataContractError("breadth invariant violated: breadth")
+        if not result["coverage"].between(0, 1).all():
+            raise DataContractError("breadth invariant violated: coverage")
     return result
 
 

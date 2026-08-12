@@ -95,6 +95,65 @@ def test_security_mas_rejects_non_positive_closes() -> None:
         compute_security_mas(prices, windows=(5,))
 
 
+@pytest.mark.parametrize("column", ["date", "symbol"])
+def test_security_mas_rejects_null_keys(column: str) -> None:
+    prices = prices_for_two_symbols_with_equal_ma5()
+    prices.loc[0, column] = None
+
+    with pytest.raises(DataContractError, match="null price keys"):
+        compute_security_mas(prices, windows=(5,))
+
+
+@pytest.mark.parametrize("close", [True, False, "not-a-number"])
+def test_security_mas_rejects_boolean_or_nonnumeric_closes(close: object) -> None:
+    prices = prices_for_two_symbols_with_equal_ma5()
+    prices["close"] = prices["close"].astype(object)
+    prices.loc[0, "close"] = close
+
+    with pytest.raises(DataContractError, match="close must be numeric"):
+        compute_security_mas(prices, windows=(5,))
+
+
+@pytest.mark.parametrize("column", ["date", "universe", "symbol"])
+def test_breadth_rejects_null_membership_keys(column: str) -> None:
+    membership = membership_with_one_short_history()
+    membership.loc[0, column] = None
+
+    with pytest.raises(DataContractError, match="null membership keys"):
+        aggregate_breadth(membership, security_mas(), (120,))
+
+
+@pytest.mark.parametrize("included", [None, pd.NA, 1, "True"])
+def test_breadth_requires_non_null_boolean_included_flags(included: object) -> None:
+    membership = membership_with_one_short_history()
+    membership["included"] = membership["included"].astype(object)
+    membership.loc[0, "included"] = included
+
+    with pytest.raises(DataContractError, match="included must be non-null booleans"):
+        aggregate_breadth(membership, security_mas(), (120,))
+
+
+def test_breadth_rejects_null_security_ma_keys() -> None:
+    mas = security_mas()
+    mas.loc[0, "date"] = None
+
+    with pytest.raises(DataContractError, match="null security MA keys"):
+        aggregate_breadth(membership_with_one_short_history(), mas, (120,))
+
+
+def test_breadth_is_deterministic_for_shuffled_inputs() -> None:
+    membership = membership_with_one_short_history()
+    membership = membership.iloc[[2, 0, 1]].reset_index(drop=True)
+    mas = security_mas().iloc[[1, 0]].reset_index(drop=True)
+
+    expected = aggregate_breadth(
+        membership_with_one_short_history(), security_mas(), (120,)
+    )
+    got = aggregate_breadth(membership, mas, (120,))
+
+    pd.testing.assert_frame_equal(got, expected)
+
+
 def test_breadth_invariants_hold() -> None:
     membership = membership_with_one_short_history()
     mas = security_mas()
