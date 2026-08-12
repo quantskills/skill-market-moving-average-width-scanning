@@ -94,6 +94,25 @@ def test_partition_writes_and_checks_contract_metadata(tmp_path) -> None:
     assert b"market_breadth.schema" in arrow_metadata
 
 
+def test_partition_uses_exact_canonical_physical_field_order(tmp_path) -> None:
+    reordered = breadth_fixture()[["breadth", "ma_window", "universe", "date"]]
+    path = write_partition(reordered, tmp_path, table="breadth", date="2026-08-11")
+    import pyarrow.parquet as pq
+
+    assert pq.read_schema(path).names == ["date", "universe", "ma_window", "breadth"]
+
+
+def test_read_rejects_persisted_reordered_physical_fields(tmp_path) -> None:
+    import pyarrow.parquet as pq
+
+    path = write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
+    original = pq.ParquetFile(path).read()
+    reordered = original.select(["breadth", "date", "universe", "ma_window"])
+    pq.write_table(reordered.replace_schema_metadata(original.schema.metadata), path)
+    with pytest.raises(DataContractError, match="order"):
+        read_table(tmp_path, "breadth")
+
+
 @pytest.mark.parametrize("metadata_key, metadata_value, message", [
     (b"market_breadth.primary_key", b'["date"]', "primary-key"),
     (b"market_breadth.schema", b'[]', "schema"),

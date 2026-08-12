@@ -86,7 +86,11 @@ def _canonical_columns(table: str) -> dict[str, str]:
     return columns
 
 
-def _validate_canonical_schema(schema: pa.Schema, table: str) -> None:
+def _canonical_field_order(table: str) -> list[str]:
+    return list(_canonical_columns(table))
+
+
+def _validate_canonical_schema(schema: pa.Schema, table: str, *, check_order: bool = True) -> None:
     fields = {field.name: field for field in schema}
     expected = _canonical_columns(table)
     missing = sorted(set(expected) - set(fields))
@@ -95,6 +99,11 @@ def _validate_canonical_schema(schema: pa.Schema, table: str) -> None:
     unexpected = sorted(set(fields) - set(expected))
     if unexpected:
         raise DataContractError(f"{table} has unexpected columns: {unexpected}")
+    if check_order and schema.names != _canonical_field_order(table):
+        raise DataContractError(
+            f"{table} has invalid field order: {schema.names}; "
+            f"expected {_canonical_field_order(table)}"
+        )
     invalid = [
         f"{name}={fields[name].type} (expected {expected[name]})"
         for name in expected
@@ -123,6 +132,9 @@ def write_partition(frame: pd.DataFrame, root: Path, table: str, date: str) -> P
     temporary = Path(temporary_name)
     try:
         os.close(descriptor)
+        arrow = pa.Table.from_pandas(normalized, preserve_index=False)
+        _validate_canonical_schema(arrow.schema, table, check_order=False)
+        normalized = normalized[_canonical_field_order(table)]
         arrow = pa.Table.from_pandas(normalized, preserve_index=False)
         _validate_canonical_schema(arrow.schema, table)
         metadata = dict(arrow.schema.metadata or {})
