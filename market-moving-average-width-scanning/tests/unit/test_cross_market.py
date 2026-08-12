@@ -100,6 +100,14 @@ def test_all_supported_windows_emit_ranks_leaders_laggards_and_spreads() -> None
     assert {"leader", "laggard"} <= set(spreads["breadth_ma5_spread_type"])
 
 
+@pytest.mark.parametrize("windows", [(10, 20, 60), (20, 60, 120)])
+def test_compare_markets_rejects_unsupported_or_structure_incomplete_windows(
+    windows: tuple[int, ...],
+) -> None:
+    with pytest.raises(ValueError, match="windows"):
+        compare_markets(cross_market_fixture(), windows=windows)
+
+
 def test_coverage_status_uses_explicit_thresholds_and_unknown_when_missing() -> None:
     frame = cross_market_fixture()
     comparison, _ = compare_markets(
@@ -109,6 +117,21 @@ def test_coverage_status_uses_explicit_thresholds_and_unknown_when_missing() -> 
     assert comparison["coverage_status"].tolist() == [
         "blocked", "warning", "pass", "blocked", "pass"
     ]
+
+
+@pytest.mark.parametrize("bad_date", [20260813, "2026-08-13T00:00:00+08:00"])
+def test_compare_markets_rejects_numeric_and_timezone_aware_dates(bad_date: object) -> None:
+    frame = cross_market_fixture().assign(date=bad_date)
+
+    with pytest.raises(ValueError, match="date"):
+        compare_markets(frame)
+
+
+def test_compare_markets_rejects_extra_coverage_columns() -> None:
+    frame = cross_market_fixture().assign(ma20_coverage=0.95)
+
+    with pytest.raises(ValueError, match="coverage"):
+        compare_markets(frame)
 
 
 @pytest.mark.parametrize(

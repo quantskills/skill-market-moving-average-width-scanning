@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from itertools import combinations
+from numbers import Number
 from typing import Any, Callable, Sequence
 
 import pandas as pd
@@ -55,11 +56,22 @@ def _validate(frame: pd.DataFrame, windows: Sequence[int]) -> tuple[pd.DataFrame
         raise ValueError("windows must contain positive integers")
     if len(set(windows)) != len(windows):
         raise ValueError("windows must be unique")
+    if not set(windows).issubset(_WINDOWS):
+        raise ValueError(f"windows must be supported values from {list(_WINDOWS)}")
+    if not {5, 20, 60}.issubset(windows):
+        raise ValueError("windows must include structure-required values 5, 20, and 60")
 
     out = frame.copy()
+    raw_dates = out["date"]
+    if raw_dates.dropna().map(lambda value: isinstance(value, Number)).any():
+        raise ValueError("date must not contain numeric values")
     dates = pd.to_datetime(out["date"], format="mixed", errors="coerce")
     if dates.isna().any():
         raise ValueError("date must contain only parseable, non-null dates")
+    if isinstance(dates.dtype, pd.DatetimeTZDtype) or dates.map(
+        lambda value: getattr(value, "tzinfo", None) is not None
+    ).any():
+        raise ValueError("date must be timezone-naive")
     out["date"] = dates
     if out["universe"].isna().any() or not out["universe"].map(lambda value: isinstance(value, str)).all():
         raise ValueError("universe must contain non-null strings")
@@ -77,7 +89,10 @@ def _validate(frame: pd.DataFrame, windows: Sequence[int]) -> tuple[pd.DataFrame
         values = out[column]
         if values.isna().any() or not pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
             raise ValueError(f"metric {column} must be non-null numeric")
-    coverage_columns = [c for c in out if c == "coverage" or c.endswith("_coverage")]
+    extra_coverage_columns = [c for c in out if c.endswith("_coverage")]
+    if extra_coverage_columns:
+        raise ValueError(f"unsupported coverage columns: {sorted(extra_coverage_columns)}")
+    coverage_columns = ["coverage"] if "coverage" in out else []
     for column in coverage_columns:
         values = out[column]
         if not pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
