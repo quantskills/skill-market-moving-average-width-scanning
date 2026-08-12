@@ -1,0 +1,26 @@
+"""Benchmark index name resolution."""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from market_breadth.errors import DataContractError
+
+
+def resolve_benchmark_symbols(
+    index_detail: pd.DataFrame,
+    benchmark_names: dict[str, str],
+) -> dict[str, str]:
+    active = index_detail.loc[index_detail["status"].eq(1)]
+    resolved: dict[str, str] = {}
+    for universe, name in benchmark_names.items():
+        matches = active.loc[active["name"].eq(name), "symbol"].drop_duplicates()
+        if len(matches) != 1:
+            raise DataContractError(
+                f"benchmark {name!r} resolved to {len(matches)} active symbols"
+            )
+        resolved[universe] = str(matches.iloc[0])
+    return resolved
+
+
+__all__ = ["resolve_benchmark_symbols"]
