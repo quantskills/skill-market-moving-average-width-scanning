@@ -23,6 +23,14 @@ The offline gate updates the same report and creates
 after every offline check passes. Its causal check samples production output and
 rejects a sample with zero evidence records.
 
+Run the offline gate with the published production output root; omitting it is a
+controlled validation failure because causal checks never fall back to test data:
+
+```bash
+python market-moving-average-width-scanning/scripts/validate.py --offline \
+  --output market-moving-average-width-scanning-production
+```
+
 The online smoke test is opt-in:
 
 ```bash

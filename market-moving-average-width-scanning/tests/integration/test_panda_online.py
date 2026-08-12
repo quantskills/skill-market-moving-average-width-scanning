@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -11,7 +13,7 @@ from market_breadth.data_adapter.benchmarks import resolve_benchmark_symbols
 from market_breadth.data_adapter.panda import PandaDataGateway
 from market_breadth.errors import ValidationError
 from market_breadth.validation import validate_manual_sample, validate_online
-from market_breadth.validation import check_causal_stability, run_offline_validation
+from market_breadth.validation import check_causal_stability, run_offline_validation, _write_acceptance_report
 from market_breadth.data_adapter.normalize import normalize_calendar
 
 
@@ -20,6 +22,28 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def settings():
     return load_settings(ROOT / "config" / "defaults.yml")
+
+
+def _production_artifacts(tmp_path: Path, *, zero_evidence: bool = False) -> Path:
+    root = tmp_path / "production"
+    latest = root / "latest"
+    latest.mkdir(parents=True)
+    payload = json.loads((ROOT / "tests" / "golden" / "market_state.json").read_text(encoding="utf-8"))
+    if zero_evidence:
+        payload["universes"]["all_a"]["evidence"] = []
+    state = latest / "market_state.json"
+    state.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    quality = latest / "quality.json"
+    quality.write_text(json.dumps({"status": "pass"}), encoding="utf-8")
+    manifest = {
+        "validation_status": "pass", "output_mode": "json",
+        "files": {
+            "latest/market_state.json": hashlib.sha256(state.read_bytes()).hexdigest(),
+            "latest/quality.json": hashlib.sha256(quality.read_bytes()).hexdigest(),
+        },
+    }
+    (root / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return root
 
 
 def test_calendar_live_aliases_normalize() -> None:
@@ -83,13 +107,34 @@ def test_validate_manual_sample_rejects_low_agreement(tmp_path: Path) -> None:
 def test_causal_validation_rejects_production_sample_without_evidence(monkeypatch, tmp_path: Path) -> None:
     import market_breadth.validation as validation
 
-    empty = {"date": "2026-08-11", "universes": {}}
-    sample = tmp_path / "market_state.json"
-    sample.write_text(__import__("json").dumps(empty), encoding="utf-8")
-    monkeypatch.setattr(validation, "GOLDEN", sample)
-    result = check_causal_stability()
+    production = _production_artifacts(tmp_path, zero_evidence=True)
+    result = check_causal_stability(production)
     assert not result.passed
     assert "evidence" in result.message
+
+
+def test_causal_validation_rejects_missing_or_non_production_artifact(tmp_path: Path) -> None:
+    missing = check_causal_stability(tmp_path / "missing-production")
+    golden = check_causal_stability(ROOT / "tests" / "golden" / "market_state.json")
+    assert not missing.passed
+    assert not golden.passed
+    assert "production" in missing.message.lower()
+    assert "production" in golden.message.lower()
+
+
+def test_acceptance_report_replaces_named_sections_idempotently(monkeypatch, tmp_path: Path) -> None:
+    import market_breadth.validation as validation
+
+    report = tmp_path / "validation" / "ANALYSIS_REPORT.md"
+    monkeypatch.setattr(validation, "PRODUCTION_REPORT", report)
+    _write_acceptance_report("## Offline validation\n\n- Result: **PASS**")
+    _write_acceptance_report("## Online validation\n\n- Result: **PASS**")
+    _write_acceptance_report("## Offline validation\n\n- Result: **UPDATED**")
+    _write_acceptance_report("## Online validation\n\n- Result: **UPDATED**")
+    text = report.read_text(encoding="utf-8")
+    assert text.count("## Offline validation") == 1
+    assert text.count("## Online validation") == 1
+    assert "UPDATED" in text
 
 
 def test_offline_validation_writes_acceptance_marker(monkeypatch, tmp_path: Path) -> None:
@@ -99,7 +144,7 @@ def test_offline_validation_writes_acceptance_marker(monkeypatch, tmp_path: Path
     marker = tmp_path / ".validation" / "offline.pass"
     monkeypatch.setattr(validation, "PRODUCTION_REPORT", report)
     monkeypatch.setattr(validation, "OFFLINE_MARKER", marker)
-    checks = run_offline_validation()
+    checks = run_offline_validation(_production_artifacts(tmp_path))
     assert checks and marker.read_text(encoding="utf-8").strip() == "pass"
     assert "Offline validation" in report.read_text(encoding="utf-8")
 

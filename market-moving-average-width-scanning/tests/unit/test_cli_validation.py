@@ -325,8 +325,8 @@ def test_public_main_scan_returns_argparse_code() -> None:
     assert cli.main_scan(["daily", "--not-an-option"]) == 2
 
 
-def test_offline_without_output_still_checks_config() -> None:
-    assert cli.main_validate(["--offline"]) == cli.EXIT_SUCCESS
+def test_offline_without_output_rejects_missing_production_target() -> None:
+    assert cli.main_validate(["--offline"]) == cli.EXIT_VALIDATION
 
 
 def test_offline_output_path_validates_publication_artifacts(tmp_path, capsys) -> None:

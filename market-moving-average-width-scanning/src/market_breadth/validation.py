@@ -115,9 +115,37 @@ def check_prior_only_percentile() -> ValidationCheck:
     return _check("prior_only_percentile", run)
 
 
-def check_causal_stability() -> ValidationCheck:
+def _load_production_payload(production_output: Path | None) -> dict[str, object]:
+    if production_output is None:
+        raise ValidationError("causal validation requires a production output artifact path")
+    target = Path(production_output)
+    if "tests" in target.parts or "golden" in target.parts:
+        raise ValidationError("causal validation target is not a production artifact")
+    if target.is_file():
+        if target.name != "market_state.json" or target.parent.name != "latest":
+            raise ValidationError("causal validation target is not a production market_state artifact")
+        root = target.parent.parent
+    else:
+        root = target
+    if not root.is_dir():
+        raise ValidationError(f"production output path is missing: {target}")
+    try:
+        from .cli import validate_offline_output
+        validate_offline_output(root)
+    except Exception as exc:
+        raise ValidationError(f"production output artifact is invalid: {exc}") from exc
+    state_path = root / "latest" / "market_state.json"
+    if not state_path.is_file():
+        raise ValidationError("production output is missing latest/market_state.json")
+    try:
+        return json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValidationError("production market_state artifact is not valid JSON") from exc
+
+
+def check_causal_stability(production_output: Path | None = None) -> ValidationCheck:
     def run() -> str:
-        payload = json.loads(GOLDEN.read_text(encoding="utf-8"))
+        payload = _load_production_payload(production_output)
         evidence_count = 0
         for value in _walk_payload(payload):
             if isinstance(value, dict):
@@ -134,9 +162,9 @@ def check_causal_stability() -> ValidationCheck:
     return _check("causal_stability", run)
 
 
-def check_state_evidence() -> ValidationCheck:
+def check_state_evidence(production_output: Path | None = None) -> ValidationCheck:
     def run() -> str:
-        payload = json.loads(GOLDEN.read_text(encoding="utf-8"))
+        payload = _load_production_payload(production_output)
         date = pd.Timestamp(payload["date"])
         evidence_count = 0
         for value in _walk_payload(payload):
@@ -189,8 +217,8 @@ def check_publication_artifacts(root: Path) -> ValidationCheck:
 def run_offline_validation(output: Path | None = None) -> list[ValidationCheck]:
     checks = [
         check_default_config(), check_fixture_schemas(), check_universe_eligibility(),
-        check_breadth_invariants(), check_prior_only_percentile(), check_causal_stability(),
-        check_state_evidence(), check_daily_json_schema(), check_golden_hashes(),
+        check_breadth_invariants(), check_prior_only_percentile(), check_causal_stability(output),
+        check_state_evidence(output), check_daily_json_schema(), check_golden_hashes(),
     ]
     if output is not None:
         checks.append(check_publication_artifacts(output))
@@ -225,15 +253,30 @@ def _walk_payload(value):
 def _write_acceptance_report(section: str) -> None:
     PRODUCTION_REPORT.parent.mkdir(parents=True, exist_ok=True)
     existing = PRODUCTION_REPORT.read_text(encoding="utf-8") if PRODUCTION_REPORT.exists() else "# Validation analysis report\n"
-    marker = "## Manual agreement"
-    if section.startswith(marker) and marker in existing:
-        before, remainder = existing.split(marker, 1)
-        next_section = remainder.find("\n## ")
-        suffix = remainder[next_section:] if next_section >= 0 else ""
-        existing = before.rstrip() + "\n\n" + section.rstrip() + suffix
-    else:
-        existing = existing.rstrip() + "\n\n" + section.rstrip() + "\n"
-    PRODUCTION_REPORT.write_text(existing, encoding="utf-8")
+    heading = section.splitlines()[0].strip()
+    lines = existing.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.strip().startswith("## ")]
+    blocks: list[list[str]] = []
+    preamble = lines[:starts[0]] if starts else lines
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        blocks.append(lines[start:end])
+    replacement = section.rstrip().splitlines()
+    output_blocks: list[list[str]] = []
+    replaced = False
+    for block in blocks:
+        if block and block[0].strip() == heading:
+            if not replaced:
+                output_blocks.append(replacement)
+                replaced = True
+            continue
+        output_blocks.append(block)
+    if not replaced:
+        output_blocks.append(replacement)
+    rendered = "\n\n".join(
+        "\n".join(block).strip() for block in ([preamble] if preamble else []) + output_blocks if block
+    ).rstrip() + "\n"
+    PRODUCTION_REPORT.write_text(rendered, encoding="utf-8")
 
 
 def validate_manual_sample(path: Path) -> float:
