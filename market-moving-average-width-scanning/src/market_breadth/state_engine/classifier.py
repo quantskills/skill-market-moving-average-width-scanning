@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from numbers import Real
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from market_breadth.errors import DataContractError
+from market_breadth.indicators.arrangement import ARRANGEMENTS
 from market_breadth.models import Settings
 from market_breadth.state_engine.scoring import ARRANGEMENT_SCORES, heat_score
 
@@ -37,6 +39,7 @@ _REQUIRED_NUMERIC_COLUMNS = {
     "index_return_20d",
     "cross_confirmation",
 }
+_REQUIRED_BOOLEAN_COLUMNS = {"peak_decay", "cross_market_divergence"}
 _OPTIONAL_NUMERIC_COLUMNS = {
     "ma20_breadth",
     "ma60_breadth",
@@ -61,22 +64,36 @@ def _validate_classifier_inputs(frame: pd.DataFrame) -> None:
         if column not in frame.columns:
             continue
         values = frame[column]
-        numeric = pd.to_numeric(values, errors="coerce")
-        invalid_values = values.map(
-            lambda value: isinstance(value, (bool, np.bool_))
+        invalid_values = ~values.map(
+            lambda value: (
+                isinstance(value, Real)
+                and not isinstance(value, (bool, np.bool_))
+                and math.isfinite(float(value))
+            )
         )
-        if column in _REQUIRED_NUMERIC_COLUMNS:
-            invalid_values |= numeric.isna()
-        else:
-            supplied = ~values.map(lambda value: value is None or value is pd.NA)
-            invalid_values |= supplied & numeric.isna()
-        invalid_values |= numeric.notna() & ~np.isfinite(numeric.astype(float))
+        if column not in _REQUIRED_NUMERIC_COLUMNS:
+            missing = values.map(lambda value: value is None or value is pd.NA)
+            invalid_values &= ~missing
         if invalid_values.any():
             invalid.append(column)
     if invalid:
         raise DataContractError(
             "classifier numeric inputs must be finite numeric values: "
             + ", ".join(invalid)
+        )
+
+    for column in sorted(_REQUIRED_BOOLEAN_COLUMNS):
+        if not frame[column].map(
+            lambda value: isinstance(value, (bool, np.bool_))
+        ).all():
+            raise DataContractError(
+                f"classifier field {column} must contain non-null booleans"
+            )
+    if not frame["arrangement"].map(
+        lambda value: isinstance(value, str) and value in ARRANGEMENTS
+    ).all():
+        raise DataContractError(
+            "classifier arrangement must be a non-null valid arrangement"
         )
 
 

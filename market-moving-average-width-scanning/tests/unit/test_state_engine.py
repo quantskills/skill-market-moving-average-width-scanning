@@ -194,6 +194,26 @@ def test_classifier_rejects_non_numeric_strings_in_required_numeric_columns() ->
     with pytest.raises(DataContractError, match="finite numeric.*coverage"):
         classify_state(pd.DataFrame([row]), settings())
 
+    row["coverage"] = "0.99"
+    with pytest.raises(DataContractError, match="finite numeric.*coverage"):
+        classify_state(pd.DataFrame([row]), settings())
+
+
+def test_classifier_requires_non_null_boolean_inputs() -> None:
+    for column, value in (("peak_decay", "false"), ("cross_market_divergence", None)):
+        row = _row("2026-08-13")
+        row[column] = value
+        with pytest.raises(DataContractError, match="boolean"):
+            classify_state(pd.DataFrame([row]), settings())
+
+
+def test_classifier_requires_valid_non_null_arrangement() -> None:
+    for value in (None, "not-an-arrangement"):
+        row = _row("2026-08-13")
+        row["arrangement"] = value
+        with pytest.raises(DataContractError, match="arrangement"):
+            classify_state(pd.DataFrame([row]), settings())
+
 
 def test_classifier_lists_all_missing_required_columns() -> None:
     frame = pd.DataFrame([_row("2026-08-13")]).drop(
