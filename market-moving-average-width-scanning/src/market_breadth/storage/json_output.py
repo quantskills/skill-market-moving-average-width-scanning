@@ -53,13 +53,14 @@ def build_daily_payload(
     spreads: Any,
     cross_state: Any,
     quality: Any,
+    generated_at: str | None = None,
 ) -> dict[str, object]:
     payload = {
         "date": date,
         "data_version": _settings_value(settings, "data_version"),
         "rule_version": _settings_value(settings, "rule_version"),
         "price_mode": _settings_value(settings, "price_mode"),
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated_at or datetime.now(timezone.utc).isoformat(),
         "benchmark_symbols": benchmark_symbols,
         "universes": universes,
         "index_comparison": comparisons,

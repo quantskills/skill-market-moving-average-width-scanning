@@ -6,6 +6,7 @@ import os
 import re
 from datetime import date as date_type
 import json
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -60,6 +61,13 @@ def _normalized(frame: pd.DataFrame, table: str) -> pd.DataFrame:
     return frame.sort_values(key, kind="mergesort").reset_index(drop=True)
 
 
+def _schema_fingerprint(schema: pa.Schema) -> list[dict[str, object]]:
+    return [
+        {"name": field.name, "type": str(field.type), "nullable": field.nullable}
+        for field in schema
+    ]
+
+
 def write_partition(frame: pd.DataFrame, root: Path, table: str, date: str) -> Path:
     normalized = _normalized(frame, table)
     if not _DATE_PARTITION.fullmatch(date):
@@ -73,24 +81,43 @@ def write_partition(frame: pd.DataFrame, root: Path, table: str, date: str) -> P
         raise DataContractError(f"partition date mismatch: expected {date}")
     target = root / table / f"date={date}" / "part-0.parquet"
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".parquet.tmp")
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    temporary = Path(temporary_name)
     arrow = pa.Table.from_pandas(normalized, preserve_index=False)
     metadata = dict(arrow.schema.metadata or {})
+    metadata_schema = _schema_fingerprint(arrow.schema)
     metadata.update({
         b"market_breadth.contract_version": CONTRACT_VERSION.encode(),
         b"market_breadth.schema_version": SCHEMA_VERSION.encode(),
         b"market_breadth.table": table.encode(),
         b"market_breadth.partition_date": date.encode(),
         b"market_breadth.primary_key": json.dumps(_primary_key(table)).encode(),
+        b"market_breadth.schema": json.dumps(metadata_schema, sort_keys=True).encode(),
     })
-    pq.write_table(arrow.replace_schema_metadata(metadata), temporary)
-    os.replace(temporary, target)
+    try:
+        os.close(descriptor)
+        pq.write_table(arrow.replace_schema_metadata(metadata), temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
     return target
 
 
 def read_table(root: Path, table: str) -> pd.DataFrame:
     _primary_key(table)
-    paths = sorted((root / table).glob("date=*/part-*.parquet"))
+    table_root = root / table
+    for partition_root in table_root.glob("date=*"):
+        if partition_root.is_dir():
+            partition = partition_root.name.removeprefix("date=")
+            if not _DATE_PARTITION.fullmatch(partition):
+                raise DataContractError(f"invalid partition date: {partition_root}")
+            try:
+                date_type.fromisoformat(partition)
+            except ValueError as exc:
+                raise DataContractError(f"invalid partition date: {partition_root}") from exc
+    paths = sorted(table_root.glob("date=*/part-*.parquet"))
     if not paths:
         return pd.DataFrame(columns=PRIMARY_KEYS[table])
     frames = []
@@ -108,6 +135,13 @@ def read_table(root: Path, table: str) -> pd.DataFrame:
             }
             if any(metadata.get(key) != value for key, value in expected.items()):
                 raise DataContractError(f"invalid contract metadata: {path}")
+            stored_primary_key = json.loads(metadata.get(b"market_breadth.primary_key", b"null"))
+            if stored_primary_key != _primary_key(table):
+                raise DataContractError(f"invalid primary-key metadata: {path}")
+            actual_schema = pq.read_schema(path)
+            stored_schema = json.loads(metadata.get(b"market_breadth.schema", b"null"))
+            if stored_schema != _schema_fingerprint(actual_schema):
+                raise DataContractError(f"invalid schema metadata: {path}")
             frame = pd.read_parquet(path)
             parsed_dates = pd.to_datetime(frame["date"], errors="coerce").dt.strftime("%Y-%m-%d")
             if parsed_dates.isna().any() or parsed_dates.ne(partition).any():

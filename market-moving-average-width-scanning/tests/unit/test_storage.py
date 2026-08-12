@@ -47,6 +47,12 @@ def test_partition_rejects_rows_from_another_date(tmp_path) -> None:
         write_partition(frame, tmp_path, table="breadth", date="2026-08-11")
 
 
+def test_empty_partition_still_rejects_invalid_calendar_date(tmp_path) -> None:
+    empty = breadth_fixture().iloc[0:0]
+    with pytest.raises(DataContractError, match="partition date"):
+        write_partition(empty, tmp_path, table="breadth", date="2026-02-30")
+
+
 def test_partition_writes_and_checks_contract_metadata(tmp_path) -> None:
     path = write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
     metadata = pd.read_parquet(path).attrs
@@ -56,6 +62,61 @@ def test_partition_writes_and_checks_contract_metadata(tmp_path) -> None:
     arrow_metadata = pq.read_schema(path).metadata
     assert arrow_metadata[b"market_breadth.table"] == b"breadth"
     assert arrow_metadata[b"market_breadth.partition_date"] == b"2026-08-11"
+    assert json.loads(arrow_metadata[b"market_breadth.primary_key"]) == ["date", "universe", "ma_window"]
+    assert b"market_breadth.schema" in arrow_metadata
+
+
+@pytest.mark.parametrize("metadata_key, metadata_value, message", [
+    (b"market_breadth.primary_key", b'["date"]', "primary-key"),
+    (b"market_breadth.schema", b'[]', "schema"),
+])
+def test_read_rejects_incomplete_stored_contract_metadata(
+    tmp_path, metadata_key, metadata_value, message
+) -> None:
+    import pyarrow.parquet as pq
+
+    path = write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
+    table = pq.ParquetFile(path).read()
+    metadata = dict(table.schema.metadata or {})
+    metadata[metadata_key] = metadata_value
+    pq.write_table(table.replace_schema_metadata(metadata), path)
+    with pytest.raises(DataContractError, match=message):
+        read_table(tmp_path, "breadth")
+
+
+def test_read_rejects_invalid_empty_partition_directory(tmp_path) -> None:
+    (tmp_path / "breadth" / "date=2026-02-30").mkdir(parents=True)
+    with pytest.raises(DataContractError, match="partition date"):
+        read_table(tmp_path, "breadth")
+
+
+def test_atomic_writes_use_distinct_temp_names(tmp_path, monkeypatch) -> None:
+    cache_temps = []
+    real_cache_replace = __import__("market_breadth.storage.cache", fromlist=["os"]).os.replace
+    cache_module = __import__("market_breadth.storage.cache", fromlist=["os"])
+
+    def record_cache_replace(source, target):
+        cache_temps.append(Path(source).name)
+        real_cache_replace(source, target)
+
+    monkeypatch.setattr(cache_module.os, "replace", record_cache_replace)
+    write_cache(tmp_path, "stock_daily", {"date": "20260811"}, "real-v1", {"rows": [1]})
+    write_cache(tmp_path, "stock_daily", {"date": "20260812"}, "real-v1", {"rows": [2]})
+    assert len(set(cache_temps)) == 2
+
+    parquet_temps = []
+    parquet_module = __import__("market_breadth.storage.parquet", fromlist=["os"])
+    real_parquet_replace = parquet_module.os.replace
+
+    def record_parquet_replace(source, target):
+        parquet_temps.append(Path(source).name)
+        real_parquet_replace(source, target)
+
+    monkeypatch.setattr(parquet_module.os, "replace", record_parquet_replace)
+    write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
+    next_day = breadth_fixture().assign(date=pd.Timestamp("2026-08-12"))
+    write_partition(next_day, tmp_path, table="breadth", date="2026-08-12")
+    assert len(set(parquet_temps)) == 2
 
 
 def test_cache_write_and_read_are_atomic_and_contract_bound(tmp_path) -> None:
@@ -79,12 +140,15 @@ def test_daily_json_matches_schema(golden_market_state, market_state_schema, tmp
         golden_market_state["universes"], golden_market_state["index_comparison"],
         golden_market_state["pairwise_spreads"], golden_market_state["cross_universe_state"],
         golden_market_state["data_quality"],
+        generated_at=golden_market_state["generated_at"],
     )
-    assert payload["date"] == golden_market_state["date"]
-    assert payload["universes"] == golden_market_state["universes"]
+    assert payload == golden_market_state
     output = tmp_path / "market-state-golden.json"
+    repeat = tmp_path / "market-state-golden-repeat.json"
     write_daily_payload(payload, market_state_schema, output)
-    assert json.loads(output.read_text(encoding="utf-8"))["price_mode"] == "unadjusted"
+    write_daily_payload(payload, market_state_schema, repeat)
+    assert json.loads(output.read_text(encoding="utf-8")) == golden_market_state
+    assert output.read_bytes() == repeat.read_bytes()
 
 
 def test_daily_json_rejects_invalid_reference_evidence(golden_market_state) -> None:
