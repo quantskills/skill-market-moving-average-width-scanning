@@ -6,6 +6,7 @@ import pytest
 from market_breadth.models import Settings
 from market_breadth.pipeline.backfill import run_backfill
 from market_breadth.pipeline.daily import run_daily
+from market_breadth.storage.publisher import write_and_validate_stage
 
 
 @pytest.fixture
@@ -121,6 +122,17 @@ def test_backfill_equals_repeated_daily_runs(fake_gateway, settings, tmp_path) -
     pd.testing.assert_frame_equal(
         canonicalize(batch.breadth), canonicalize(daily), check_dtype=True
     )
+
+
+def test_calculated_result_can_be_staged_with_configured_index_labels(fake_gateway, settings, tmp_path) -> None:
+    result = run_backfill(fake_gateway, settings, "2026-01-02", "2026-03-31")
+    payload = result.daily_payloads["2026-03-31"]
+
+    assert {
+        record["benchmark_index"] for record in payload["index_comparison"]
+    } == set(fake_gateway.benchmark_symbols.values())
+    write_and_validate_stage(result, tmp_path / "stage")
+    assert "五个指数比较" in (tmp_path / "stage/latest/report.md").read_text(encoding="utf-8")
 
 
 def test_daily_reuses_persisted_history_across_gateway_instances(fake_gateway, settings, tmp_path) -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import pandas as pd
 
 from market_breadth.breadth.calculator import aggregate_breadth, compute_security_mas
@@ -154,7 +154,10 @@ def classify_all_states(
     )
     state_input["cross_market_divergence"] = state_input["participation_mismatch"].fillna(False)
     state_input["cross_confirmation"] = 1.0
-    return classify_state(state_input, settings)
+    states = classify_state(state_input, settings)
+    if "rule_version" not in states.columns:
+        states["rule_version"] = settings.rule_version
+    return states
 
 
 def assemble_pipeline_result(
@@ -165,9 +168,15 @@ def assemble_pipeline_result(
     comparison: pd.DataFrame,
     spreads: pd.DataFrame,
     settings: Settings,
-    benchmark_symbols: Sequence[str] = (),
+    benchmark_symbols: Mapping[str, str] | Sequence[str] = (),
 ) -> PipelineResult:
     quality = breadth[["date", "universe", "coverage", "quality_flag"]].copy()
+    if isinstance(benchmark_symbols, Mapping):
+        benchmark_label_map = {str(key): str(value) for key, value in benchmark_symbols.items()}
+        resolved_symbols = list(benchmark_label_map.values())
+    else:
+        resolved_symbols = [str(value) for value in benchmark_symbols]
+        benchmark_label_map = dict(zip(settings.benchmark_names, resolved_symbols))
     payloads: dict[str, dict[str, object]] = {}
     for date in sorted(states["date"].astype(str).unique()):
         current_comparison = comparison.loc[comparison["date"].astype(str).eq(date)]
@@ -184,7 +193,13 @@ def assemble_pipeline_result(
             for _, row in current_states.iterrows()
         }
         comparisons = [
-            {"date": date, "universe": str(row["universe"]), "status": str(row.get("structure_label", "unknown"))}
+            {
+                "date": date,
+                "benchmark_index": benchmark_label_map.get(
+                    str(row["universe"]), settings.benchmark_names.get(str(row["universe"]), str(row["universe"]))
+                ),
+                "status": str(row.get("structure_label", "unknown")),
+            }
             for _, row in current_comparison.iterrows()
         ]
         spreads_payload = [
@@ -193,7 +208,7 @@ def assemble_pipeline_result(
             for _, row in current_spreads.iterrows()
         ]
         payloads[date] = build_daily_payload(
-            date, settings, list(benchmark_symbols), universes, comparisons, spreads_payload,
+            date, settings, resolved_symbols, universes, comparisons, spreads_payload,
             {"date": date, "status": "pass"}, {"date": date, "status": "pass"},
         )
     dates = pd.to_datetime(breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d")
@@ -218,10 +233,11 @@ def calculate_range(inputs: NormalizedInputs, settings: Settings) -> PipelineRes
     derived = build_derived_indicators(breadth, index_daily, settings)
     market = _prepare_market_inputs(derived, settings)
     comparison, spreads = compare_markets(market, settings=settings)
+    comparison["benchmark_index"] = comparison["universe"].map(symbols)
     states = classify_all_states(derived, comparison, settings)
     return assemble_pipeline_result(
         membership, breadth, derived, states, comparison, spreads, settings,
-        benchmark_symbols=list(symbols.values()),
+        benchmark_symbols=symbols,
     )
 
 
