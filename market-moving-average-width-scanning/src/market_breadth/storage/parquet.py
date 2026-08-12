@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
+from datetime import date as date_type
+import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from market_breadth.errors import DataContractError
 
@@ -17,6 +22,14 @@ PRIMARY_KEYS = {
     "index_comparison": ["date", "benchmark_index"],
     "pairwise_spreads": ["date", "left_index", "right_index"],
 }
+
+CONTRACT_VERSION = "market-breadth-contract-v1"
+SCHEMA_VERSION = "schema-v1"
+_DATE_PARTITION = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_STRING_COLUMNS = {"universe_membership": {"universe", "symbol"}, "breadth": {"universe"},
+                   "derived_indicators": {"universe"}, "market_states": {"universe", "rule_version"},
+                   "index_comparison": {"benchmark_index"},
+                   "pairwise_spreads": {"left_index", "right_index"}}
 
 
 def _primary_key(table: str) -> list[str]:
@@ -31,6 +44,17 @@ def _normalized(frame: pd.DataFrame, table: str) -> pd.DataFrame:
     missing = [column for column in key if column not in frame.columns]
     if missing:
         raise DataContractError(f"{table} missing primary-key columns: {missing}")
+    for column in _STRING_COLUMNS[table]:
+        if column in frame and not (pd.api.types.is_string_dtype(frame[column]) or frame[column].dtype == object):
+            raise DataContractError(f"{table} column {column} must be string-like")
+    if "ma_window" in frame and not pd.api.types.is_integer_dtype(frame["ma_window"]):
+        raise DataContractError(f"{table} column ma_window must be integer")
+    if "date" in frame:
+        parsed = pd.to_datetime(frame["date"], errors="coerce")
+        if parsed.isna().any() or getattr(parsed.dt, "tz", None) is not None:
+            raise DataContractError(f"{table} date column is invalid")
+        frame = frame.copy()
+        frame["date"] = parsed.dt.normalize()
     if frame.duplicated(key).any():
         raise DataContractError(f"duplicate primary key in {table}")
     return frame.sort_values(key, kind="mergesort").reset_index(drop=True)
@@ -38,10 +62,28 @@ def _normalized(frame: pd.DataFrame, table: str) -> pd.DataFrame:
 
 def write_partition(frame: pd.DataFrame, root: Path, table: str, date: str) -> Path:
     normalized = _normalized(frame, table)
+    if not _DATE_PARTITION.fullmatch(date):
+        raise DataContractError(f"invalid partition date: {date}")
+    try:
+        date_type.fromisoformat(date)
+    except ValueError as exc:
+        raise DataContractError(f"invalid partition date: {date}") from exc
+    parsed_dates = pd.to_datetime(normalized["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    if parsed_dates.ne(date).any():
+        raise DataContractError(f"partition date mismatch: expected {date}")
     target = root / table / f"date={date}" / "part-0.parquet"
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(".parquet.tmp")
-    normalized.to_parquet(temporary, index=False)
+    arrow = pa.Table.from_pandas(normalized, preserve_index=False)
+    metadata = dict(arrow.schema.metadata or {})
+    metadata.update({
+        b"market_breadth.contract_version": CONTRACT_VERSION.encode(),
+        b"market_breadth.schema_version": SCHEMA_VERSION.encode(),
+        b"market_breadth.table": table.encode(),
+        b"market_breadth.partition_date": date.encode(),
+        b"market_breadth.primary_key": json.dumps(_primary_key(table)).encode(),
+    })
+    pq.write_table(arrow.replace_schema_metadata(metadata), temporary)
     os.replace(temporary, target)
     return target
 
@@ -51,7 +93,29 @@ def read_table(root: Path, table: str) -> pd.DataFrame:
     paths = sorted((root / table).glob("date=*/part-*.parquet"))
     if not paths:
         return pd.DataFrame(columns=PRIMARY_KEYS[table])
-    return _normalized(pd.concat((pd.read_parquet(path) for path in paths), ignore_index=True), table)
+    frames = []
+    for path in paths:
+        partition = path.parent.name.removeprefix("date=")
+        if not _DATE_PARTITION.fullmatch(partition):
+            raise DataContractError(f"invalid partition date: {path}")
+        try:
+            metadata = pq.read_schema(path).metadata or {}
+            expected = {
+                b"market_breadth.contract_version": CONTRACT_VERSION.encode(),
+                b"market_breadth.schema_version": SCHEMA_VERSION.encode(),
+                b"market_breadth.table": table.encode(),
+                b"market_breadth.partition_date": partition.encode(),
+            }
+            if any(metadata.get(key) != value for key, value in expected.items()):
+                raise DataContractError(f"invalid contract metadata: {path}")
+            frame = pd.read_parquet(path)
+            parsed_dates = pd.to_datetime(frame["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            if parsed_dates.isna().any() or parsed_dates.ne(partition).any():
+                raise DataContractError(f"partition date mismatch: {path}")
+            frames.append(frame)
+        except (OSError, ValueError, KeyError) as exc:
+            raise DataContractError(f"invalid parquet partition: {path}") from exc
+    return _normalized(pd.concat(frames, ignore_index=True), table)
 
 
 def export_csv(root: Path, table: str, path: Path) -> Path:

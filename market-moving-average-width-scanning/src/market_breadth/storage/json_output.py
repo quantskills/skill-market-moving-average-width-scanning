@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import jsonschema
+from jsonschema import FormatChecker
 import numpy as np
 import pandas as pd
 
@@ -67,7 +68,7 @@ def build_daily_payload(
         "data_quality": quality,
     }
     native = _native(payload)
-    jsonschema.validate(native, _load_schema())
+    _validate_payload(native)
     return native
 
 
@@ -76,8 +77,34 @@ def _load_schema() -> dict[str, object]:
 
 
 def write_daily_payload(payload: dict[str, object], schema: dict[str, object], path: Path) -> None:
-    jsonschema.validate(payload, schema)
+    jsonschema.validate(payload, schema, format_checker=FormatChecker())
+    _validate_evidence(payload, schema)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, path)
+
+
+def _validate_evidence(value: Any, schema: dict[str, object]) -> None:
+    evidence_schema = schema["$defs"]["evidence_item"]
+    validator = jsonschema.Draft202012Validator(evidence_schema, format_checker=FormatChecker())
+
+    def walk(item: Any) -> None:
+        if isinstance(item, dict):
+            if "evidence" in item and isinstance(item["evidence"], list):
+                for evidence in item["evidence"]:
+                    if isinstance(evidence, dict):
+                        validator.validate(evidence)
+            for child in item.values():
+                walk(child)
+        elif isinstance(item, list):
+            for child in item:
+                walk(child)
+
+    walk(value)
+
+
+def _validate_payload(payload: dict[str, object]) -> None:
+    schema = _load_schema()
+    jsonschema.validate(payload, schema, format_checker=FormatChecker())
+    _validate_evidence(payload, schema)

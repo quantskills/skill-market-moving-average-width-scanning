@@ -20,7 +20,13 @@
     "evidence_item": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["metric", "value", "source_date", "supporting"],
       "properties": {
+        "metric": {"type": "string", "minLength": 1},
+        "threshold": {},
+        "direction": {"type": "string", "minLength": 1},
+        "source_date": {"type": "string", "format": "date"},
+        "supporting": {"type": "boolean"},
         "date": {"type": "string", "format": "date"},
         "universe": {"type": "string"},
         "benchmark_index": {"type": "string"},
@@ -29,7 +35,6 @@
         "ma_window": {"type": "integer"},
         "rule_version": {"type": "string"},
         "state": {"type": "string"},
-        "reason": {"type": "string"},
         "value": {},
         "evidence": {"type": "array", "items": {"type": "string"}}
       }
