@@ -24,7 +24,7 @@
     "evidence_item": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["metric", "value", "source_date", "supporting"],
+      "required": ["metric", "value", "threshold", "direction", "source_date", "supporting"],
       "properties": {
         "metric": {"type": "string", "minLength": 1},
         "threshold": {},

@@ -92,6 +92,9 @@ def _validate_canonical_schema(schema: pa.Schema, table: str) -> None:
     missing = sorted(set(expected) - set(fields))
     if missing:
         raise DataContractError(f"{table} missing canonical columns: {missing}")
+    unexpected = sorted(set(fields) - set(expected))
+    if unexpected:
+        raise DataContractError(f"{table} has unexpected columns: {unexpected}")
     invalid = [
         f"{name}={fields[name].type} (expected {expected[name]})"
         for name in expected

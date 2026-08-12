@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from datetime import date, datetime, timezone
@@ -35,7 +36,7 @@ def _native(value: Any) -> Any:
         return _native(value.value)
     if isinstance(value, (pd.Timestamp, datetime, date)):
         return value.isoformat()
-    if value is pd.NA or (isinstance(value, float) and np.isnan(value)):
+    if value is pd.NA or (isinstance(value, float) and not math.isfinite(value)):
         return None
     if isinstance(value, np.generic):
         return _native(value.item())
@@ -126,4 +127,4 @@ def _validate_payload(payload: dict[str, object]) -> None:
 
 
 def _canonical_json_bytes(value: Any) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")

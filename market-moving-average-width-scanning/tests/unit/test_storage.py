@@ -77,9 +77,8 @@ def test_partition_enforces_canonical_column_types(tmp_path) -> None:
 def test_read_rejects_inconsistent_partition_schemas(tmp_path) -> None:
     write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
     next_day = breadth_fixture().assign(date=pd.Timestamp("2026-08-12"), extra=[1, 2])
-    write_partition(next_day, tmp_path, table="breadth", date="2026-08-12")
-    with pytest.raises(DataContractError, match="schema"):
-        read_table(tmp_path, "breadth")
+    with pytest.raises(DataContractError, match="unexpected"):
+        write_partition(next_day, tmp_path, table="breadth", date="2026-08-12")
 
 
 def test_partition_writes_and_checks_contract_metadata(tmp_path) -> None:
@@ -230,7 +229,8 @@ def test_json_and_csv_atomic_writes_use_distinct_temp_names(tmp_path, monkeypatc
 def test_daily_json_rejects_invalid_reference_evidence(golden_market_state) -> None:
     settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
     quality = {"status": "pass", "evidence": [{
-        "metric": "ma20_breadth", "value": 0.2, "source_date": "not-a-date", "supporting": True,
+        "metric": "ma20_breadth", "value": 0.2, "threshold": 0.3, "direction": "below",
+        "source_date": "not-a-date", "supporting": True,
     }]}
     with pytest.raises(Exception, match="date"):
         build_daily_payload(
@@ -250,6 +250,29 @@ def test_daily_json_bounds_nested_numeric_fields(golden_market_state, field) -> 
     universes = {"all_a": {"date": "2026-08-11", "state": "neutral", field: 1.01}}
     with pytest.raises(Exception, match=field):
         build_daily_payload("2026-08-11", settings, [], universes, [], [], {}, {"date": "2026-08-11", "status": "pass"})
+
+
+@pytest.mark.parametrize("missing", ["threshold", "direction"])
+def test_daily_json_requires_evidence_threshold_and_direction(golden_market_state, missing) -> None:
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    evidence = {
+        "metric": "ma20_breadth", "value": 0.2, "threshold": 0.3, "direction": "below",
+        "source_date": "2026-08-11", "supporting": True,
+    }
+    evidence.pop(missing)
+    universes = {"all_a": {"date": "2026-08-11", "state": "neutral", "evidence": [evidence]}}
+    with pytest.raises(Exception, match=missing):
+        build_daily_payload("2026-08-11", settings, [], universes, [], [], {}, {"date": "2026-08-11", "status": "pass"})
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+def test_json_output_converts_infinities_to_null(tmp_path, value) -> None:
+    from market_breadth.storage.json_output import write_daily_payload
+
+    output = tmp_path / "finite.json"
+    schema = {"type": "object", "required": ["value"], "properties": {"value": {}}}
+    write_daily_payload({"value": value}, schema, output)
+    assert output.read_text(encoding="utf-8").strip() == '{\n  "value": null\n}'
 
 
 def test_daily_json_requires_nested_record_date(golden_market_state) -> None:
