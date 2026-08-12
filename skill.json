@@ -1,0 +1,10 @@
+{
+  "name": "skill-market-moving-average-width-scanning",
+  "display_name": "市场均线宽度扫描 / Market Moving-Average Width Scanning",
+  "description": "Research-only moving-average breadth scanning across five Chinese equity universes.",
+  "repository": "skill-market-moving-average-width-scanning",
+  "license": "GPL-3.0-only",
+  "languages": ["zh-CN", "en"],
+  "runtimes": ["AGENTS.md", "CLAUDE.md", "HERMES.md", "OPENCLAW.md"],
+  "disclaimer": "Research and education only; not investment advice. This is not an official endorsement or a promise of returns."
+}
