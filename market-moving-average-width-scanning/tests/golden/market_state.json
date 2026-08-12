@@ -18,6 +18,16 @@
   "universes": {
     "all_a": {
       "date": "2026-08-11",
+      "evidence": [
+        {
+          "direction": "at_or_above",
+          "metric": "breadth",
+          "source_date": "2026-08-10",
+          "supporting": true,
+          "threshold": 0.5,
+          "value": 0.5
+        }
+      ],
       "state": "neutral"
     }
   }

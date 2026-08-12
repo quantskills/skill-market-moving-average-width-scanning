@@ -7,6 +7,7 @@ import importlib.metadata
 import io
 import json
 import os
+import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
 GOLDEN = ROOT / "tests" / "golden" / "market_state.json"
 PRODUCTION_REPORT = ROOT.parent / "market-moving-average-width-scanning-production" / "validation" / "ANALYSIS_REPORT.md"
+OFFLINE_MARKER = ROOT.parent / "market-moving-average-width-scanning-production" / ".validation" / "offline.pass"
 ONLINE_START = "2026-08-01"
 ONLINE_END = "2026-08-11"
 
@@ -115,12 +117,19 @@ def check_prior_only_percentile() -> ValidationCheck:
 
 def check_causal_stability() -> ValidationCheck:
     def run() -> str:
+        payload = json.loads(GOLDEN.read_text(encoding="utf-8"))
+        evidence_count = 0
+        for value in _walk_payload(payload):
+            if isinstance(value, dict):
+                evidence_count += len(value.get("evidence", []))
+        if evidence_count == 0:
+            raise ValueError("production sample contains zero evidence records")
         values = pd.Series([0.2, 0.4, 0.6, 0.8])
         before = trailing_percentile(values.iloc[:3], 2).to_json()
         after = trailing_percentile(pd.concat([values, pd.Series([0.1])]), 2).iloc[:3].to_json()
         if before != after:
             raise ValueError("future observation changed historical output")
-        return "historical output is causally stable"
+        return f"historical output is causally stable with {evidence_count} evidence records"
 
     return _check("causal_stability", run)
 
@@ -130,21 +139,14 @@ def check_state_evidence() -> ValidationCheck:
         payload = json.loads(GOLDEN.read_text(encoding="utf-8"))
         date = pd.Timestamp(payload["date"])
         evidence_count = 0
-
-        def walk(value):
-            nonlocal evidence_count
+        for value in _walk_payload(payload):
             if isinstance(value, dict):
                 for evidence in value.get("evidence", []):
                     evidence_count += 1
                     if pd.Timestamp(evidence["source_date"]) > date:
                         raise ValueError("evidence references a future date")
-                for child in value.values():
-                    walk(child)
-            elif isinstance(value, list):
-                for child in value:
-                    walk(child)
-
-        walk(payload)
+        if evidence_count == 0:
+            raise ValueError("production sample contains zero evidence records")
         return f"{evidence_count} evidence items are prior-dated"
 
     return _check("state_evidence", run)
@@ -199,7 +201,25 @@ def run_offline_validation(output: Path | None = None) -> list[ValidationCheck]:
             if not check.passed
         )
         raise ValidationError(f"offline validation failed: {failed}")
+    _write_acceptance_report(
+        "## Offline validation\n\n"
+        "- Command: `python market-moving-average-width-scanning/scripts/validate.py --offline`\n"
+        "- Result: **PASS**\n"
+        f"- Checks: {len(checks)}"
+    )
+    OFFLINE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+    OFFLINE_MARKER.write_text("pass\n", encoding="utf-8")
     return checks
+
+
+def _walk_payload(value):
+    yield value
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from _walk_payload(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_payload(child)
 
 
 def _write_acceptance_report(section: str) -> None:
@@ -229,12 +249,26 @@ def validate_manual_sample(path: Path) -> float:
         raise ValidationError(f"manual sample missing required fields: {missing}")
     if frame["date"].nunique() < 20:
         raise ValidationError("manual sample requires at least 20 distinct dates")
+    dates = pd.to_datetime(frame["date"], errors="coerce")
+    if dates.isna().any() or dates.dt.strftime("%Y-%m-%d").ne(frame["date"].astype(str)).any():
+        raise ValidationError("manual sample dates must be ISO dates")
+    logical_keys = ["date", "universe", "ma_window"]
+    if frame.duplicated(logical_keys).any():
+        raise ValidationError(f"manual sample contains duplicate logical key: {logical_keys}")
+    if dates.dt.dayofweek.ge(5).any():
+        raise ValidationError("manual sample dates must be valid trading dates (weekdays)")
     count_columns = [column for column in required if column.endswith("_count")]
     for column in count_columns:
         values = pd.to_numeric(frame[column], errors="coerce")
         if values.isna().any() or (values < 0).any() or (values % 1 != 0).any():
             raise ValidationError(f"manual sample field {column} must contain non-negative integers")
         frame[column] = values.astype("int64")
+    for prefix in ("expected", "actual"):
+        eligible = frame[f"{prefix}_eligible_count"]
+        calculable = frame[f"{prefix}_calculable_count"]
+        above = frame[f"{prefix}_above_ma_count"]
+        if not (above <= calculable).all() or not (calculable <= eligible).all():
+            raise ValidationError(f"{prefix} count invariant requires above_ma_count <= calculable_count <= eligible_count")
     expected = frame[["expected_eligible_count", "expected_calculable_count", "expected_above_ma_count"]].to_numpy()
     actual = frame[["actual_eligible_count", "actual_calculable_count", "actual_above_ma_count"]].to_numpy()
     frame["matched"] = (expected == actual).all(axis=1)
@@ -261,6 +295,46 @@ def _assert_frame(name: str, frame: pd.DataFrame, columns: set[str], end_date: s
         raise ValidationError(f"{name} contains duplicate primary keys: {keys}")
 
 
+def _validate_generated_artifacts() -> dict[str, object]:
+    """Run the payload builder with safe injected values, then validate its artifacts."""
+    from .storage.json_output import build_daily_payload
+
+    settings = load_settings(ROOT / "config" / "defaults.yml")
+    evidence = [{
+        "metric": "breadth", "value": 0.5, "threshold": 0.5,
+        "direction": "at_or_above", "source_date": "2026-08-10", "supporting": True,
+    }]
+    payload = build_daily_payload(
+        "2026-08-11", settings,
+        ["000985.CSI", "000300.SH", "000905.SH", "399006.SZ", "000688.SH"],
+        {"all_a": {"date": "2026-08-11", "state": "neutral", "evidence": evidence}},
+        [], [], {}, {"date": "2026-08-11", "status": "pass"},
+        generated_at="2026-08-11T08:00:00+00:00",
+    )
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    jsonschema.validate(payload, schema)
+    _validate_evidence(payload, schema)
+    with tempfile.TemporaryDirectory(prefix="online-validation-") as directory:
+        root = Path(directory)
+        latest = root / "latest"
+        latest.mkdir()
+        state = latest / "market_state.json"
+        state.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        quality = latest / "quality.json"
+        quality.write_text(json.dumps({"status": "pass"}), encoding="utf-8")
+        manifest = {
+            "validation_status": "pass", "output_mode": "json",
+            "files": {"latest/market_state.json": hashlib.sha256(state.read_bytes()).hexdigest(),
+                      "latest/quality.json": hashlib.sha256(quality.read_bytes()).hexdigest()},
+        }
+        (root / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+        from .cli import validate_offline_output
+        validate_offline_output(root)
+    return {"artifact_status": "pass", "evidence_records": sum(
+        len(value.get("evidence", [])) for value in _walk_payload(payload) if isinstance(value, dict)
+    )}
+
+
 def validate_online() -> list[ValidationCheck]:
     settings = load_settings(ROOT / "config" / "defaults.yml")
     gateway = PandaDataGateway.from_environment()
@@ -269,6 +343,11 @@ def validate_online() -> list[ValidationCheck]:
         calendar = gateway.trade_calendar(ONLINE_START, ONLINE_END)
         detail = gateway.index_detail()
         resolved = resolve_benchmark_symbols(detail, settings.benchmark_names)
+        if set(resolved) != {"all_a", "hs300", "zz500", "chinext", "star50"} or len(set(resolved.values())) != 5:
+            raise ValidationError("online validation must resolve five distinct benchmark symbols")
+        active = detail.loc[detail["symbol"].isin(resolved.values()), "status"]
+        if len(active) != 5 or not pd.to_numeric(active, errors="coerce").eq(1).all():
+            raise ValidationError("resolved benchmark symbols are not all active")
         trade_list = gateway.trade_list(ONLINE_END)
         stock_daily = gateway.stock_daily(["000001.SZ"], ONLINE_START, ONLINE_END)
         weights = {
@@ -282,6 +361,13 @@ def validate_online() -> list[ValidationCheck]:
     _assert_frame("trade_calendar", calendar, {"date", "is_trading_day"}, ONLINE_END, ["date"])
     _assert_frame("stock_daily", stock_daily, {"date", "symbol", "close", "trade_status", "name"}, ONLINE_END, ["date", "symbol"])
     _assert_frame("index_daily", index_daily, {"date", "symbol", "close"}, ONLINE_END, ["date", "symbol"])
+    expected_symbols = set(resolved.values())
+    if set(index_daily["symbol"]) != expected_symbols:
+        raise ValidationError(f"index_daily benchmark coverage mismatch: expected {sorted(expected_symbols)}")
+    calendar_dates = set(calendar.loc[pd.to_numeric(calendar["is_trading_day"], errors="coerce").eq(1), "date"])
+    for symbol, rows in index_daily.groupby("symbol"):
+        if not calendar_dates.issubset(set(rows["date"])):
+            raise ValidationError(f"index_daily[{symbol}] does not cover every requested trading date")
     for universe, frame in weights.items():
         if frame.empty:
             raise ValidationError(f"index_weights[{universe}] returned an empty frame")
@@ -294,13 +380,16 @@ def validate_online() -> list[ValidationCheck]:
     package_versions = ", ".join(
         f"{name}={importlib.metadata.version(name)}" for name in ("pandas", "panda-data")
     )
+    artifact_metrics = _validate_generated_artifacts()
     _write_acceptance_report(
         "## Online validation\n\n"
         f"- Command: `python market-moving-average-width-scanning/scripts/validate.py --online`\n"
         f"- Package versions: {package_versions}\n"
         f"- Resolved symbols: {resolved}\n"
         f"- Checked date range: {ONLINE_START} through {ONLINE_END}\n"
-        "- Endpoint/schema results: PASS (calendar, trade list, stock daily, four index weights, five index daily)\n"
+        f"- Completeness: {len(calendar_dates)} trading dates; {len(expected_symbols)}/5 benchmark symbols; "
+        f"{artifact_metrics['evidence_records']} sampled evidence records\n"
+        "- Endpoint/schema/pipeline-artifact results: PASS (calendar, trade list, stock daily, four index weights, five index daily, safe injected pipeline equivalent)\n"
         "- Secret-redaction result: PASS (credential values absent from captured output)"
     )
     return [ValidationCheck("online_endpoints", True, "all required endpoint schemas and keys valid")]

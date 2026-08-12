@@ -11,6 +11,7 @@ from market_breadth.data_adapter.benchmarks import resolve_benchmark_symbols
 from market_breadth.data_adapter.panda import PandaDataGateway
 from market_breadth.errors import ValidationError
 from market_breadth.validation import validate_manual_sample, validate_online
+from market_breadth.validation import check_causal_stability, run_offline_validation
 from market_breadth.data_adapter.normalize import normalize_calendar
 
 
@@ -55,7 +56,8 @@ def _sample(path: Path, matched_rows: int = 20) -> None:
     for index in range(20):
         counts = [100, 90, 80]
         actual = counts if index < matched_rows else [100, 90, 79]
-        rows.append([f"2026-01-{index + 1:02d}", "all_a", 20, *counts, *actual, "", ""])
+        date = pd.bdate_range("2026-01-05", periods=20, freq="B")[index].strftime("%Y-%m-%d")
+        rows.append([date, "all_a", 20, *counts, *actual, "", ""])
     pd.DataFrame(rows, columns=[
         "date", "universe", "ma_window", "expected_eligible_count",
         "expected_calculable_count", "expected_above_ma_count", "actual_eligible_count",
@@ -76,6 +78,30 @@ def test_validate_manual_sample_rejects_low_agreement(tmp_path: Path) -> None:
     _sample(sample, matched_rows=18)
     with pytest.raises(ValidationError, match="below 95%"):
         validate_manual_sample(sample)
+
+
+def test_causal_validation_rejects_production_sample_without_evidence(monkeypatch, tmp_path: Path) -> None:
+    import market_breadth.validation as validation
+
+    empty = {"date": "2026-08-11", "universes": {}}
+    sample = tmp_path / "market_state.json"
+    sample.write_text(__import__("json").dumps(empty), encoding="utf-8")
+    monkeypatch.setattr(validation, "GOLDEN", sample)
+    result = check_causal_stability()
+    assert not result.passed
+    assert "evidence" in result.message
+
+
+def test_offline_validation_writes_acceptance_marker(monkeypatch, tmp_path: Path) -> None:
+    import market_breadth.validation as validation
+
+    report = tmp_path / "validation" / "ANALYSIS_REPORT.md"
+    marker = tmp_path / ".validation" / "offline.pass"
+    monkeypatch.setattr(validation, "PRODUCTION_REPORT", report)
+    monkeypatch.setattr(validation, "OFFLINE_MARKER", marker)
+    checks = run_offline_validation()
+    assert checks and marker.read_text(encoding="utf-8").strip() == "pass"
+    assert "Offline validation" in report.read_text(encoding="utf-8")
 
 
 @pytest.mark.online

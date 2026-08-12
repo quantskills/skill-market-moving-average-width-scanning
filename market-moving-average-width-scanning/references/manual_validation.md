@@ -1,8 +1,11 @@
 # Manual validation workflow
 
 Use `tests/fixtures/manual_sample_template.csv` as the review worksheet. Keep at
-least 20 distinct dates, fill the `expected_*` columns from an independent
+least 20 distinct trading dates (weekends are rejected), fill the `expected_*` columns from an independent
 calculation, and compare them with the generated `actual_*` columns.
+
+Each logical row is unique by `(date, universe, ma_window)`. Both expected and
+actual counts must satisfy `above_ma_count <= calculable_count <= eligible_count`.
 
 Run:
 
@@ -14,6 +17,11 @@ The checker writes the `matched` column using exact agreement across all three
 count fields, rewrites the CSV, and requires at least 95% exact-row agreement.
 Successful validation updates the manual-agreement section of
 `market-moving-average-width-scanning-production/validation/ANALYSIS_REPORT.md`.
+
+The offline gate updates the same report and creates
+`market-moving-average-width-scanning-production/.validation/offline.pass` only
+after every offline check passes. Its causal check samples production output and
+rejects a sample with zero evidence records.
 
 The online smoke test is opt-in:
 

@@ -14,6 +14,7 @@ from typing import Sequence
 
 import jsonschema
 import pandas as pd
+from panda_data.exceptions import PandaDataError, ServiceError
 
 from market_breadth.errors import (
     AuthenticationError,
@@ -296,10 +297,12 @@ def prepare_manual_sample(path: Path, *, sample_size: int, seed: int) -> Path:
     if sample_size <= 0:
         raise ValueError("sample size must be positive")
     rng = random.Random(seed)
-    base = date_type.today() - timedelta(days=sample_size * 3)
-    offsets = sorted(rng.sample(range(sample_size * 3), sample_size))
+    business_days = pd.bdate_range(
+        end=pd.Timestamp(date_type.today() - timedelta(days=1)), periods=sample_size * 3,
+    )
+    offsets = sorted(rng.sample(range(len(business_days)), sample_size))
     frame = pd.DataFrame({
-        "date": [(base + timedelta(days=offset)).isoformat() for offset in offsets],
+        "date": [business_days[offset].strftime("%Y-%m-%d") for offset in offsets],
         "universe": [UNIVERSES[0]] * sample_size,
         "ma_window": [20] * sample_size,
         "expected_eligible_count": [pd.NA] * sample_size,
@@ -329,12 +332,23 @@ def validate_manual_sample(path: Path) -> float:
         raise ValueError("manual sample dates must be ISO dates")
     if frame["date"].nunique() < 20:
         raise ValueError("manual sample requires at least 20 distinct dates")
+    logical_keys = ["date", "universe", "ma_window"]
+    if frame.duplicated(logical_keys).any():
+        raise ValueError(f"manual sample contains duplicate logical key: {logical_keys}")
+    if dates.dt.dayofweek.ge(5).any():
+        raise ValueError("manual sample dates must be valid trading dates (weekdays)")
     count_columns = [column for column in MANUAL_SAMPLE_COLUMNS if column.endswith("_count")]
     for column in count_columns:
         values = pd.to_numeric(frame[column], errors="coerce")
         if values.isna().any() or (values < 0).any() or (values % 1 != 0).any():
             raise ValueError(f"manual sample field {column} must contain non-negative integers")
         frame[column] = values.astype("int64")
+    for prefix in ("expected", "actual"):
+        eligible = frame[f"{prefix}_eligible_count"]
+        calculable = frame[f"{prefix}_calculable_count"]
+        above = frame[f"{prefix}_above_ma_count"]
+        if not (above <= calculable).all() or not (calculable <= eligible).all():
+            raise ValueError(f"{prefix} count invariant requires above_ma_count <= calculable_count <= eligible_count")
     expected = frame[["expected_eligible_count", "expected_calculable_count", "expected_above_ma_count"]]
     actual = frame[["actual_eligible_count", "actual_calculable_count", "actual_above_ma_count"]]
     frame["matched"] = (expected.to_numpy() == actual.to_numpy()).all(axis=1)
@@ -456,7 +470,7 @@ def main_scan(argv: Sequence[str] | None = None) -> int:
     except (argparse.ArgumentError, ValueError, DataContractError, InsufficientCoverageError) as exc:
         print(f"validation error: {exc}")
         return EXIT_VALIDATION
-    except (AuthenticationError, ConfigurationError, PublicationError, OSError, RuntimeError) as exc:
+    except (AuthenticationError, ConfigurationError, PublicationError, ServiceError, PandaDataError, OSError, RuntimeError) as exc:
         print(f"operational error: {exc}")
         return EXIT_OPERATIONAL
 
@@ -489,7 +503,7 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
     except (ValueError, ValidationError, DataContractError, jsonschema.ValidationError, OSError, UnicodeDecodeError) as exc:
         print(f"validation error: {exc}")
         return EXIT_VALIDATION
-    except (AuthenticationError, ConfigurationError, RuntimeError) as exc:
+    except (AuthenticationError, ConfigurationError, ServiceError, PandaDataError, RuntimeError) as exc:
         print(f"operational error: {exc}")
         return EXIT_OPERATIONAL
 

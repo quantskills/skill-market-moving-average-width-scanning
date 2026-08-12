@@ -177,6 +177,16 @@ def test_controlled_exit_codes_are_stable() -> None:
     assert cli.EXIT_OPERATIONAL == 1
 
 
+def test_online_provider_failure_is_controlled_operational_exit(monkeypatch) -> None:
+    from panda_data.exceptions import ServiceError
+
+    monkeypatch.setattr(
+        "market_breadth.validation.validate_online",
+        lambda: (_ for _ in ()).throw(ServiceError("provider unavailable", code=500001)),
+    )
+    assert cli.main_validate(["--online"]) == cli.EXIT_OPERATIONAL
+
+
 def test_calculate_result_universe_filter_removes_unselected_rows() -> None:
     from market_breadth.pipeline.common import filter_result_universes
 
@@ -248,6 +258,38 @@ def test_manual_sample_requires_dates_and_exact_agreement(tmp_path) -> None:
         frame[column] = 1
     frame.to_csv(path, index=False)
     assert cli.validate_manual_sample(path) == 1.0
+
+
+def test_manual_sample_rejects_weekend_and_duplicate_logical_keys(tmp_path) -> None:
+    path = tmp_path / "sample.csv"
+    cli.prepare_manual_sample(path, sample_size=20, seed=7)
+    frame = pd.read_csv(path)
+    frame["date"] = pd.date_range("2026-01-05", periods=20, freq="B").strftime("%Y-%m-%d")
+    frame.loc[:, "expected_eligible_count"] = 10
+    frame.loc[:, "expected_calculable_count"] = 9
+    frame.loc[:, "expected_above_ma_count"] = 8
+    frame.loc[:, "actual_eligible_count"] = 10
+    frame.loc[:, "actual_calculable_count"] = 9
+    frame.loc[:, "actual_above_ma_count"] = 8
+    frame.loc[1, "date"] = frame.loc[0, "date"]
+    frame = pd.concat([frame, frame.iloc[[2]]], ignore_index=True)
+    frame.loc[20, "date"] = "2026-02-02"
+    frame.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="duplicate logical key"):
+        cli.validate_manual_sample(path)
+
+
+def test_manual_sample_rejects_count_invariant_violation(tmp_path) -> None:
+    path = tmp_path / "sample.csv"
+    cli.prepare_manual_sample(path, sample_size=20, seed=7)
+    frame = pd.read_csv(path)
+    frame["date"] = pd.date_range("2026-01-05", periods=20, freq="B").strftime("%Y-%m-%d")
+    frame.loc[:, ["expected_eligible_count", "actual_eligible_count"]] = 10
+    frame.loc[:, ["expected_calculable_count", "actual_calculable_count"]] = 11
+    frame.loc[:, ["expected_above_ma_count", "actual_above_ma_count"]] = 8
+    frame.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="calculable_count"):
+        cli.validate_manual_sample(path)
 
 
 def test_consistency_validation_detects_breadth_mismatch(tmp_path) -> None:
