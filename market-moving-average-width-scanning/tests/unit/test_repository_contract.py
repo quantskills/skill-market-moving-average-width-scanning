@@ -57,7 +57,7 @@ def test_production_tree_is_committed_as_a_manifest_only_safe_map(repo_root: Pat
     committed = {path.suffix for path in production.rglob("*") if path.is_file()}
     assert not forbidden.intersection(committed)
     assert {path.name for path in (production / "validation").iterdir()} <= {
-        ".gitkeep", "ANALYSIS_REPORT.md", "manual_sample.csv"
+        ".gitkeep", "ANALYSIS_REPORT.md", "manual_sample.csv", "sampled_checks.csv"
     }
 
 

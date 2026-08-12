@@ -51,6 +51,11 @@ def test_calendar_live_aliases_normalize() -> None:
     assert frame.to_dict("records") == [{"date": "2026-08-11", "is_trading_day": 1}]
 
 
+def test_calendar_numeric_yyyymmdd_alias_normalizes() -> None:
+    frame = normalize_calendar(pd.DataFrame({"nature_date": [20260811], "is_trade": [1]}))
+    assert frame.to_dict("records") == [{"date": "2026-08-11", "is_trading_day": 1}]
+
+
 def test_known_benchmark_symbol_is_selected_from_duplicate_names() -> None:
     detail = pd.DataFrame([
         {"symbol": "000300.SH", "name": "沪深300", "status": 1},

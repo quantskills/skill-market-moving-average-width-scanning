@@ -62,7 +62,20 @@ def normalize_calendar(raw: pd.DataFrame) -> pd.DataFrame:
         "is_trading_day": ("is_trading_day", "is_trade"),
     }
     out = _rename_aliases(raw, aliases)[["date", "is_trading_day"]].copy()
-    out["date"] = pd.to_datetime(out["date"], errors="raise").dt.strftime("%Y-%m-%d")
+    # PandaData may return nature_date as an integer YYYYMMDD.  Passing that
+    # directly to pandas is interpreted as nanoseconds since epoch.
+    text_dates = out["date"].astype("string")
+    numeric_dates = text_dates.str.fullmatch(r"\d{8}")
+    parsed = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns]")
+    parsed.loc[numeric_dates] = pd.to_datetime(
+        text_dates.loc[numeric_dates], format="%Y%m%d", errors="coerce"
+    )
+    parsed.loc[~numeric_dates] = pd.to_datetime(
+        text_dates.loc[~numeric_dates], errors="coerce"
+    )
+    if parsed.isna().any():
+        raise DataContractError("calendar contains invalid dates")
+    out["date"] = parsed.dt.strftime("%Y-%m-%d")
     return out.sort_values("date").reset_index(drop=True)
 
 

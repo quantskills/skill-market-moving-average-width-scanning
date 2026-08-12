@@ -217,6 +217,10 @@ def check_publication_artifacts(root: Path) -> ValidationCheck:
 def run_offline_validation(
     output: Path | None = None, *, config_only: bool = False
 ) -> list[ValidationCheck]:
+    # A clean checkout deliberately contains no licensed production payload.
+    # Plain --offline therefore validates the repository contract; callers that
+    # provide --output additionally receive the production causality checks.
+    config_only = config_only or output is None
     checks = [
         check_default_config(), check_fixture_schemas(), check_universe_eligibility(),
         check_breadth_invariants(), check_prior_only_percentile(), check_causal_stability(output),

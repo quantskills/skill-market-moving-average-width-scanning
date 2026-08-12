@@ -229,7 +229,7 @@ def validate_offline_output(root: Path) -> dict[str, object]:
     if validation.is_symlink() or validation.exists() and not validation.is_dir():
         raise ValueError("validation must be a regular directory")
     if validation.is_dir():
-        allowed_validation = {".gitkeep", "ANALYSIS_REPORT.md", "manual_sample.csv"}
+        allowed_validation = {".gitkeep", "ANALYSIS_REPORT.md", "manual_sample.csv", "sampled_checks.csv"}
         for path in validation.iterdir():
             if path.is_symlink() or not path.is_file() or path.name not in allowed_validation:
                 raise ValueError(f"validation contains unexpected entry: {path.name}")
@@ -460,7 +460,12 @@ def _scan_args(args, gateway, settings):
         end = args.end_date or resolve_completed_trading_date(gateway)
         anniversary = (pd.Timestamp(end) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
         requested_start = args.start_date or anniversary
-        calendar = gateway.trade_calendar(requested_start, end)
+        # Include a short lookback so a weekend/holiday anniversary can be
+        # normalized to the preceding completed trading day.
+        calendar_start = requested_start
+        if args.start_date is None:
+            calendar_start = (pd.Timestamp(anniversary) - pd.Timedelta(days=14)).strftime("%Y-%m-%d")
+        calendar = gateway.trade_calendar(calendar_start, end)
         start = args.start_date or normalize_backfill_start(anniversary, end, calendar)
         validate_requested_range(start, end, calendar)
         result = run_backfill(
