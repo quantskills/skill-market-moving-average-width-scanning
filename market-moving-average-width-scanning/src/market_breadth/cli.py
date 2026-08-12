@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 from dataclasses import replace
 from datetime import date as date_type, timedelta
 from pathlib import Path
@@ -24,6 +25,11 @@ from market_breadth.errors import (
 
 UNIVERSES = ("all_a", "hs300", "zz500", "chinext", "star50")
 OUTPUT_MODES = ("all", "json", "markdown", "parquet", "manifest")
+MANUAL_SAMPLE_COLUMNS = (
+    "date", "universe", "ma_window", "expected_eligible_count", "expected_calculable_count",
+    "expected_above_ma_count", "actual_eligible_count", "actual_calculable_count",
+    "actual_above_ma_count", "matched", "reviewer_note",
+)
 EXIT_SUCCESS = 0
 EXIT_OPERATIONAL = 1
 EXIT_VALIDATION = 2
@@ -183,6 +189,10 @@ def _sha256(path: Path) -> str:
 
 def validate_offline_output(root: Path) -> dict[str, object]:
     root = _checked_directory(root, "output")
+    for name in ("latest", "history"):
+        directory = root / name
+        if directory.is_symlink() or directory.exists() and not directory.is_dir():
+            raise ValueError(f"{name} must be a regular directory")
     manifest_path = root / "MANIFEST.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("manifest is missing")
@@ -191,7 +201,8 @@ def validate_offline_output(root: Path) -> dict[str, object]:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("manifest is not valid JSON") from exc
     files = manifest.get("files") if isinstance(manifest, dict) else None
-    if not isinstance(files, dict) or not files or manifest.get("validation_status") != "pass":
+    manifest_only = manifest.get("output_mode") == "manifest"
+    if not isinstance(files, dict) or (not files and not manifest_only) or manifest.get("validation_status") != "pass":
         raise ValueError("manifest files must be a non-empty mapping")
     allowed = {
         "latest/market_state.json", "latest/report.md", "latest/quality.json",
@@ -226,6 +237,105 @@ def validate_offline_output(root: Path) -> dict[str, object]:
         except Exception as exc:
             raise ValueError(f"invalid parquet artifact: {path.name}") from exc
     return manifest
+
+
+def prepare_manual_sample(path: Path, *, sample_size: int, seed: int) -> Path:
+    path = _checked_file(path, "manual sample output")
+    if sample_size <= 0:
+        raise ValueError("sample size must be positive")
+    rng = random.Random(seed)
+    base = date_type.today() - timedelta(days=sample_size * 3)
+    offsets = sorted(rng.sample(range(sample_size * 3), sample_size))
+    frame = pd.DataFrame({
+        "date": [(base + timedelta(days=offset)).isoformat() for offset in offsets],
+        "universe": [UNIVERSES[0]] * sample_size,
+        "ma_window": [20] * sample_size,
+        "expected_eligible_count": [pd.NA] * sample_size,
+        "expected_calculable_count": [pd.NA] * sample_size,
+        "expected_above_ma_count": [pd.NA] * sample_size,
+        "actual_eligible_count": [pd.NA] * sample_size,
+        "actual_calculable_count": [pd.NA] * sample_size,
+        "actual_above_ma_count": [pd.NA] * sample_size,
+        "matched": [pd.NA] * sample_size,
+        "reviewer_note": [""] * sample_size,
+    }, columns=MANUAL_SAMPLE_COLUMNS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(path, index=False)
+    return path
+
+
+def validate_manual_sample(path: Path) -> float:
+    path = _checked_file(path, "manual sample")
+    if not path.is_file():
+        raise ValueError(f"manual sample does not exist: {path}")
+    frame = pd.read_csv(path)
+    missing = sorted(set(MANUAL_SAMPLE_COLUMNS).difference(frame.columns))
+    if missing:
+        raise ValueError(f"manual sample missing required fields: {missing}")
+    dates = pd.to_datetime(frame["date"], errors="coerce")
+    if dates.isna().any() or dates.dt.strftime("%Y-%m-%d").ne(frame["date"].astype(str)).any():
+        raise ValueError("manual sample dates must be ISO dates")
+    if frame["date"].nunique() < 20:
+        raise ValueError("manual sample requires at least 20 distinct dates")
+    count_columns = [column for column in MANUAL_SAMPLE_COLUMNS if column.endswith("_count")]
+    for column in count_columns:
+        values = pd.to_numeric(frame[column], errors="coerce")
+        if values.isna().any() or (values < 0).any() or (values % 1 != 0).any():
+            raise ValueError(f"manual sample field {column} must contain non-negative integers")
+        frame[column] = values.astype("int64")
+    expected = frame[["expected_eligible_count", "expected_calculable_count", "expected_above_ma_count"]]
+    actual = frame[["actual_eligible_count", "actual_calculable_count", "actual_above_ma_count"]]
+    frame["matched"] = (expected.to_numpy() == actual.to_numpy()).all(axis=1)
+    agreement = float(frame["matched"].mean())
+    frame.to_csv(path, index=False)
+    if agreement < 0.95:
+        raise ValueError(f"manual agreement {agreement:.2%} is below 95%")
+    return agreement
+
+
+def _canonical_history(path: Path) -> pd.DataFrame:
+    frame = pd.read_parquet(path)
+    if "date" not in frame:
+        raise ValueError(f"consistency artifact is missing date: {path.name}")
+    frame = frame.copy()
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    if frame["date"].isna().any():
+        raise ValueError(f"consistency artifact has invalid dates: {path.name}")
+    return frame.sort_values(list(frame.columns), kind="mergesort").reset_index(drop=True)
+
+
+def validate_consistency(backfill: Path, daily_output: Path, *, latest_days: int) -> None:
+    if latest_days <= 0:
+        raise ValueError("latest-days must be positive")
+    backfill = _checked_directory(backfill, "backfill")
+    daily_output = _checked_directory(daily_output, "daily output")
+    for root in (backfill, daily_output):
+        for name in ("latest", "history"):
+            directory = root / name
+            if directory.is_symlink():
+                raise ValueError(f"consistency {name} directory is symlinked")
+    tables = ("universe_membership", "breadth", "derived_indicators", "market_states", "index_comparison", "pairwise_spreads")
+    paths = {}
+    for table in tables:
+        left = backfill / "history" / f"{table}.parquet"
+        right = daily_output / "history" / f"{table}.parquet"
+        if left.is_file() and right.is_file():
+            paths[table] = (left, right)
+    if not paths:
+        raise ValueError("consistency artifacts are missing")
+    breadth_left = _canonical_history(paths["breadth"][0]) if "breadth" in paths else _canonical_history(next(iter(paths.values()))[0])
+    dates = sorted(breadth_left["date"].unique())[-latest_days:]
+    if len(dates) < latest_days:
+        raise ValueError("consistency has fewer dates than latest-days")
+    for table, (left_path, right_path) in paths.items():
+        left = _canonical_history(left_path)
+        right = _canonical_history(right_path)
+        left = left.loc[left["date"].isin(dates)].reset_index(drop=True)
+        right = right.loc[right["date"].isin(dates)].reset_index(drop=True)
+        try:
+            pd.testing.assert_frame_equal(left, right, check_dtype=False, check_like=True)
+        except AssertionError as exc:
+            raise ValueError(f"consistency mismatch in {table}: {exc}") from exc
 
 
 def _load_settings(path: Path | None):
@@ -285,15 +395,14 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_validate_parser().parse_args(argv)
         _load_settings(args.config)
-        target = args.output or args.consistency or args.daily_output
-        if args.manual_sample is not None:
-            if not _checked_file(args.manual_sample, "manual sample").is_file():
-                raise ValueError(f"manual sample does not exist: {args.manual_sample}")
-            pd.read_csv(args.manual_sample)
-        if args.prepare_manual_sample is not None:
-            _checked_file(args.prepare_manual_sample, "manual sample output")
-        if target is not None:
-            validate_offline_output(target)
+        if args.consistency is not None:
+            validate_consistency(args.consistency, args.daily_output, latest_days=args.latest_days)
+        elif args.prepare_manual_sample is not None:
+            prepare_manual_sample(args.prepare_manual_sample, sample_size=args.sample_size, seed=args.seed)
+        elif args.manual_sample is not None:
+            validate_manual_sample(args.manual_sample)
+        elif args.output is not None or args.daily_output is not None:
+            validate_offline_output(args.output or args.daily_output)
         if args.online:
             from market_breadth.data_adapter.panda import PandaDataGateway
             resolve_completed_trading_date(PandaDataGateway.from_environment())
@@ -308,6 +417,7 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
 
 __all__ = [
     "EXIT_OPERATIONAL", "EXIT_SUCCESS", "EXIT_VALIDATION", "OUTPUT_MODES", "UNIVERSES",
+    "MANUAL_SAMPLE_COLUMNS", "prepare_manual_sample", "validate_consistency", "validate_manual_sample",
     "build_scan_parser", "build_validate_parser", "iso_date", "main_scan", "main_validate",
     "parse_universes", "resolve_completed_trading_date", "validate_offline_output",
     "validate_requested_range",

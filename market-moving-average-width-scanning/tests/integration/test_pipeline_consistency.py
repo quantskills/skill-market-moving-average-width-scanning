@@ -144,6 +144,15 @@ def test_daily_reuses_persisted_history_across_gateway_instances(fake_gateway, s
     assert got.breadth["date"].astype(str).eq("2026-03-31").all()
 
 
+def test_daily_cache_reuse_filters_requested_universes(fake_gateway, settings, tmp_path) -> None:
+    output_root = tmp_path / "history"
+    run_daily(fake_gateway, settings, "2026-03-31", output_root)
+    replacement = FakeGateway()
+    got = run_daily(replacement, settings, "2026-03-31", output_root, universes=("hs300",))
+    assert set(got.breadth["universe"]) == {"hs300"}
+    assert not replacement.calls
+
+
 def test_daily_fetches_incremental_tail_with_warmup(fake_gateway, settings, tmp_path) -> None:
     output_root = tmp_path / "history"
     run_daily(fake_gateway, settings, "2026-03-30", output_root)

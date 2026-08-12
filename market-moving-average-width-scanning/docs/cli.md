@@ -11,6 +11,6 @@ python scripts/validate.py --offline --config config/defaults.yml --output outpu
 
 If `daily --date` or `backfill --end-date` is omitted, the command selects the last completed trading day returned by the gateway calendar. Explicit range endpoints must be valid trading days and start must not be after end.
 
-Output modes are `all`, `json`, `markdown`, `parquet`, and `manifest`. A successful publication always writes a checksum manifest for the selected validated artifacts.
+Output modes are `all`, `json`, `markdown`, `parquet`, and `manifest`. `all` writes every artifact; the format-specific modes write that format plus a checksum manifest; `manifest` writes only a manifest with no data artifacts. A successful publication always writes a checksum manifest for the selected validated artifacts.
 
 Exit codes: `0` means success, `1` means an operational/configuration/gateway failure, and `2` means invalid input or failed data/artifact validation.

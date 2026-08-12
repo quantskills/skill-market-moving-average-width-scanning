@@ -30,7 +30,7 @@ OUTPUT_ARTIFACTS = {
     "json": ("latest/market_state.json", "latest/quality.json"),
     "markdown": ("latest/report.md",),
     "parquet": tuple(f"history/{name}" for name in HISTORY_FILES),
-    "manifest": ("latest/market_state.json", "latest/report.md", "latest/quality.json", *[f"history/{name}" for name in HISTORY_FILES]),
+    "manifest": (),
 }
 
 
@@ -218,6 +218,10 @@ def write_manifest_last(
 
 def publish_result(result: PipelineResult, production_root: Path, *, output_mode: str = "all") -> None:
     production_root.mkdir(parents=True, exist_ok=True)
+    for name in ("latest", "history"):
+        existing = production_root / name
+        if existing.is_symlink() or existing.exists() and not existing.is_dir():
+            raise PublicationError(f"{name} must be a regular directory")
     lock_path = production_root / ".publish.lock"
     with lock_path.open("a+") as lock_handle:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
@@ -229,7 +233,7 @@ def publish_result(result: PipelineResult, production_root: Path, *, output_mode
             write_and_validate_stage(result, stage)
             if output_mode not in OUTPUT_ARTIFACTS:
                 raise DataContractError(f"unsupported output mode: {output_mode}")
-            if output_mode not in {"all", "manifest"}:
+            if output_mode != "all":
                 keep = set(OUTPUT_ARTIFACTS[output_mode])
                 for relative in OUTPUT_ARTIFACTS["all"]:
                     if relative not in keep:

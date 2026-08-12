@@ -137,3 +137,47 @@ def test_backfill_scan_forwards_range_and_universes(monkeypatch) -> None:
     assert captured["start"] == "2026-08-10"
     assert captured["end"] == "2026-08-11"
     assert captured["universes"] == ("all_a", "hs300")
+
+
+def test_prepare_manual_sample_creates_review_template(tmp_path) -> None:
+    path = tmp_path / "sample.csv"
+    assert cli.prepare_manual_sample(path, sample_size=20, seed=7) == path
+    frame = pd.read_csv(path)
+    assert len(frame) == 20
+    assert set(cli.MANUAL_SAMPLE_COLUMNS).issubset(frame.columns)
+
+
+def test_manual_sample_requires_dates_and_exact_agreement(tmp_path) -> None:
+    path = tmp_path / "sample.csv"
+    cli.prepare_manual_sample(path, sample_size=20, seed=7)
+    frame = pd.read_csv(path)
+    for column in ("expected_eligible_count", "expected_calculable_count", "expected_above_ma_count"):
+        frame[column] = 1
+    for column in ("actual_eligible_count", "actual_calculable_count", "actual_above_ma_count"):
+        frame[column] = 1
+    frame.to_csv(path, index=False)
+    assert cli.validate_manual_sample(path) == 1.0
+
+
+def test_consistency_validation_detects_breadth_mismatch(tmp_path) -> None:
+    backfill = tmp_path / "backfill"
+    daily = tmp_path / "daily"
+    for root in (backfill, daily):
+        (root / "history").mkdir(parents=True)
+    left = pd.DataFrame({"date": ["2026-08-10", "2026-08-11"], "universe": ["all_a", "all_a"], "ma_window": [20, 20], "breadth": [0.5, 0.6]})
+    right = left.copy()
+    right.loc[1, "breadth"] = 0.7
+    left.to_parquet(backfill / "history/breadth.parquet", index=False)
+    right.to_parquet(daily / "history/breadth.parquet", index=False)
+    with pytest.raises(ValueError, match="consistency"):
+        cli.validate_consistency(backfill, daily, latest_days=2)
+
+
+def test_offline_validation_rejects_symlink_publication_directories(tmp_path) -> None:
+    output = tmp_path / "output"
+    output.mkdir()
+    target = tmp_path / "latest-target"
+    target.mkdir()
+    (output / "latest").symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="latest"):
+        cli.validate_offline_output(output)

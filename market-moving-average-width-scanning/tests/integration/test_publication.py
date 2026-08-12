@@ -170,3 +170,11 @@ def test_publish_non_json_modes_do_not_require_market_state(tmp_path, mode, expe
     manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
     assert set(manifest["files"]) == expected
     assert manifest["output_mode"] == mode
+
+
+def test_manifest_mode_publishes_manifest_only(tmp_path) -> None:
+    publish_result(_result(), tmp_path, output_mode="manifest")
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
+    assert manifest["output_mode"] == "manifest"
+    assert manifest["files"] == {}
+    assert not any((tmp_path / "latest").iterdir())

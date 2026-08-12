@@ -20,7 +20,7 @@ from market_breadth.pipeline.backfill import (
     trading_date_offset,
     trading_dates_between,
 )
-from market_breadth.pipeline.common import calculate_range
+from market_breadth.pipeline.common import calculate_range, filter_result_universes
 
 
 def run_daily(
@@ -33,6 +33,9 @@ def run_daily(
     revision_reason: str | None = None,
     universes: Sequence[str] | None = None,
 ):
+    def selected(result):
+        return filter_result_universes(result, universes) if universes is not None else result
+
     if recompute_start_date is not None and not revision_reason:
         raise ValueError("revision_reason is required with recompute_start_date")
     if recompute_start_date is None:
@@ -42,10 +45,10 @@ def run_daily(
                 cached, _ = persisted
                 cached_dates = set(pd.to_datetime(cached.breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d"))
                 if date in cached_dates:
-                    return slice_result_dates(cached, {date})
+                    return slice_result_dates(selected(cached), {date})
         cached = cached_result_for_date(gateway, settings, date)
         if cached is not None:
-            return slice_result_dates(cached, {date})
+            return slice_result_dates(selected(cached), {date})
     warmup_rows = max(settings.ma_windows) + settings.percentile_window + max(settings.change_windows)
     calendar = gateway.trade_calendar(
         (pd.Timestamp(date) - pd.DateOffset(years=4)).strftime("%Y-%m-%d"), date
@@ -56,7 +59,7 @@ def run_daily(
     revision_start = recompute_start_date or date
     start = trading_date_offset(calendar, revision_start, -warmup_rows)
     inputs = fetch_and_normalize(gateway, start, date, settings)
-    calculated = calculate_range(inputs, settings, universes=universes)
+    calculated = calculate_range(inputs, settings)
     if revision_reason:
         calculated = replace(
             calculated,
@@ -70,8 +73,8 @@ def run_daily(
         else:
             result = calculated
         persist_result(output_root, result, start, date, settings)
-        return slice_result_dates(result, {date})
-    return slice_result_dates(calculated, {date})
+        return slice_result_dates(selected(result), {date})
+    return slice_result_dates(selected(calculated), {date})
 
 
 __all__ = ["run_daily"]
