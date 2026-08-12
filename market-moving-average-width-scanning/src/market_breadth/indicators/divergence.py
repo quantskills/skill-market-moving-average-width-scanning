@@ -36,18 +36,25 @@ def add_index_features(frame: pd.DataFrame) -> pd.DataFrame:
     parsed_dates = pd.to_datetime(frame["date"], errors="coerce")
     if parsed_dates.isna().any():
         raise DataContractError("index feature date must contain valid dates")
+    if frame["close"].map(lambda value: isinstance(value, (bool, np.bool_))).any():
+        raise DataContractError("close must be a positive finite number")
     try:
         close = pd.to_numeric(frame["close"], errors="raise")
     except (TypeError, ValueError) as exc:
         raise DataContractError("close must be numeric") from exc
-    if close.isna().any() or not np.isfinite(close.to_numpy(dtype=float)).all():
-        raise DataContractError("close must be finite and non-null")
+    if (
+        close.isna().any()
+        or not np.isfinite(close.to_numpy(dtype=float)).all()
+        or (close <= 0).any()
+    ):
+        raise DataContractError("close must be a positive finite number")
 
     out = frame.sort_values(["benchmark_index", "date"]).copy()
     out["close"] = pd.to_numeric(out["close"], errors="raise")
     grouped = out.groupby("benchmark_index", sort=False)["close"]
     for window in (1, 5, 20, 60):
         out[f"return_{window}d"] = grouped.pct_change(window, fill_method=None)
+    out["index_return_20d"] = out["return_20d"]
     for window in (20, 60, 120):
         prior_high = grouped.transform(lambda value: value.shift(1).rolling(window).max())
         out[f"new_high_{window}d"] = out["close"].gt(prior_high)
@@ -66,8 +73,10 @@ def add_divergence_metrics(
     row-level divergence calculation; each value uses exactly the preceding
     observations within its benchmark group.
     """
-    required = {"benchmark_index", "date", "index_return_20d", "breadth_change_5d"}
-    if not required.issubset(frame.columns):
+    required = {"benchmark_index", "date", "breadth_change_5d"}
+    if not required.issubset(frame.columns) or not (
+        {"index_return_20d", "return_20d"} & set(frame.columns)
+    ):
         raise DataContractError(f"frame missing required columns: {sorted(required)}")
     if frame[["benchmark_index", "date"]].isna().any().any():
         raise DataContractError("divergence keys must be non-null")
@@ -77,7 +86,8 @@ def add_divergence_metrics(
         frame["date"], errors="coerce"
     ).isna().any():
         raise DataContractError("divergence date must contain valid dates")
-    index_returns = _validate_numeric_series(frame["index_return_20d"], "index_return_20d")
+    index_column = "index_return_20d" if "index_return_20d" in frame.columns else "return_20d"
+    index_returns = _validate_numeric_series(frame[index_column], index_column)
     breadth_changes = _validate_numeric_series(frame["breadth_change_5d"], "breadth_change_5d")
 
     out = frame.sort_values(["benchmark_index", "date"]).copy()
@@ -191,8 +201,8 @@ def _validate_numeric_series(series: pd.Series, label: str) -> pd.Series:
         numeric = pd.to_numeric(series, errors="raise")
     except (TypeError, ValueError) as exc:
         raise DataContractError(f"{label} must be numeric and finite") from exc
-    if numeric.isna().any() or not np.isfinite(numeric.to_numpy(dtype=float)).all():
-        raise DataContractError(f"{label} must be numeric and finite")
+    if not np.isfinite(numeric.dropna().to_numpy(dtype=float)).all():
+        raise DataContractError(f"{label} must be numeric and finite, with null warm-up values allowed")
     return numeric
 
 

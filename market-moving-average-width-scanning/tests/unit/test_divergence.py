@@ -70,6 +70,19 @@ def test_index_features_reject_invalid_close_string() -> None:
         add_index_features(frame)
 
 
+@pytest.mark.parametrize("close", [True, False, 0, -1, "0"])
+def test_index_features_reject_boolean_and_non_positive_close(close: object) -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a"],
+            "date": ["2026-01-01"],
+            "close": [close],
+        }
+    )
+    with pytest.raises(DataContractError, match="close"):
+        add_index_features(frame)
+
+
 def test_new_high_with_breadth_below_peak_is_negative_divergence() -> None:
     row = detect_divergence(
         index_return_20d=0.005,
@@ -148,6 +161,38 @@ def test_divergence_metrics_compute_prior_only_percentiles_end_to_end() -> None:
         breadth_change_percentile=got.iloc[2]["breadth_change_percentile"],
     )
     assert row.strength == pytest.approx(1.0)
+
+
+def test_index_features_compose_directly_with_divergence_metrics() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a"] * 23,
+            "date": pd.date_range("2026-01-01", periods=23),
+            "close": [100.0 + index for index in range(23)],
+            "breadth_change_5d": [np.nan] * 5 + [0.01] * 18,
+        }
+    )
+    index_features = add_index_features(frame)
+    assert "index_return_20d" in index_features
+    got = add_divergence_metrics(index_features, percentile_window=2)
+    assert pd.isna(got.iloc[0]["index_return_20d"])
+    assert pd.isna(got.iloc[0]["index_return_20d_percentile"])
+
+
+def test_divergence_metrics_preserve_warmup_nans() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a"] * 3,
+            "date": pd.date_range("2026-01-01", periods=3),
+            "index_return_20d": [np.nan, np.nan, 0.1],
+            "breadth_change_5d": [np.nan, 0.2, 0.3],
+        }
+    )
+    got = add_divergence_metrics(frame, percentile_window=2)
+    assert len(got) == 3
+    assert got["index_return_20d"].isna().sum() == 2
+    assert got["index_return_20d_percentile"].isna().all()
+    assert got["breadth_change_percentile"].isna().all()
 
 
 def test_divergence_percentiles_are_invariant_to_future_extension() -> None:
