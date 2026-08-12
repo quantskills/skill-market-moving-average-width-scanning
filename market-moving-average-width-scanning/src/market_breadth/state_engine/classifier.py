@@ -65,9 +65,11 @@ def _validate_classifier_inputs(frame: pd.DataFrame) -> None:
         invalid_values = values.map(
             lambda value: isinstance(value, (bool, np.bool_))
         )
-        invalid_values |= numeric.isna() & (
-            values.isna() if column in _REQUIRED_NUMERIC_COLUMNS else ~values.isna()
-        )
+        if column in _REQUIRED_NUMERIC_COLUMNS:
+            invalid_values |= numeric.isna()
+        else:
+            supplied = ~values.map(lambda value: value is None or value is pd.NA)
+            invalid_values |= supplied & numeric.isna()
         invalid_values |= numeric.notna() & ~np.isfinite(numeric.astype(float))
         if invalid_values.any():
             invalid.append(column)

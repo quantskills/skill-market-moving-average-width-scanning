@@ -180,6 +180,20 @@ def test_classifier_rejects_non_finite_numeric_inputs() -> None:
     with pytest.raises(DataContractError, match="finite numeric"):
         classify_state(pd.DataFrame([row]), settings())
 
+    for value in (float("nan"), float("inf"), float("-inf")):
+        row = _row("2026-08-13")
+        row["ma20_breadth"] = value
+        with pytest.raises(DataContractError, match="finite numeric"):
+            classify_state(pd.DataFrame([row]), settings())
+
+
+def test_classifier_rejects_non_numeric_strings_in_required_numeric_columns() -> None:
+    row = _row("2026-08-13")
+    row["coverage"] = "not-a-number"
+
+    with pytest.raises(DataContractError, match="finite numeric.*coverage"):
+        classify_state(pd.DataFrame([row]), settings())
+
 
 def test_classifier_lists_all_missing_required_columns() -> None:
     frame = pd.DataFrame([_row("2026-08-13")]).drop(
