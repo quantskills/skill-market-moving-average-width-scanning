@@ -83,9 +83,16 @@ class PandaDataGateway:
         return _concat_unique(frames, ["date", "symbol"]).sort_values(["symbol", "date"]).reset_index(drop=True) if frames else pd.DataFrame(columns=["date", "symbol", "close", "trade_status", "name"])
 
     def stock_detail(self, symbols: list[str]) -> pd.DataFrame:
-        return normalize_passthrough(
-            _call_with_retry(panda_data.get_stock_detail, symbol=sorted(set(symbols)), status=None)
-        )
+        frames: list[pd.DataFrame] = []
+        for batch in symbol_batches(symbols):
+            frames.append(
+                normalize_passthrough(
+                    _call_with_retry(
+                        panda_data.get_stock_detail, symbol=batch, status=None
+                    )
+                )
+            )
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
     def index_detail(self) -> pd.DataFrame:
         return normalize_passthrough(

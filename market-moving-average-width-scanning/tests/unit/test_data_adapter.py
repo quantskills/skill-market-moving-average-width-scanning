@@ -1,9 +1,12 @@
 import pandas as pd
 import pytest
+from panda_data.exceptions import ServiceError
 
 from market_breadth.data_adapter.normalize import normalize_daily
-from market_breadth.data_adapter.panda import credentials_from_env
-from market_breadth.data_adapter.retry import date_chunks
+from market_breadth.data_adapter import panda as panda_adapter
+from market_breadth.data_adapter.panda import PandaDataGateway, credentials_from_env
+from market_breadth.data_adapter.retry import _call_with_retry, date_chunks
+from market_breadth.errors import DataContractError
 
 
 def test_credentials_are_environment_only(monkeypatch) -> None:
@@ -36,3 +39,87 @@ def test_request_chunks_stay_below_sdk_limit() -> None:
         (pd.Timestamp(end) - pd.Timestamp(start)).days <= 1460
         for start, end in chunks
     )
+
+
+def test_token_expiry_refreshes_and_retries(monkeypatch) -> None:
+    calls = 0
+    refreshes = []
+
+    def operation(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ServiceError("service error 200004")
+        return "ok"
+
+    monkeypatch.setenv("PANDA_DATA_USERNAME", "user")
+    monkeypatch.setenv("PANDA_DATA_PASSWORD", "password")
+    monkeypatch.setattr(
+        panda_adapter.panda_data,
+        "init_token",
+        lambda **kwargs: refreshes.append(kwargs),
+    )
+    assert _call_with_retry(operation) == "ok"
+    assert calls == 2
+    assert refreshes == [{"username": "user", "password": "password"}]
+
+
+def test_rate_limit_retries_with_bounded_waits(monkeypatch) -> None:
+    calls = 0
+    waits = []
+
+    def operation(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise ServiceError("service error 500010")
+        return "ok"
+
+    monkeypatch.setattr("market_breadth.data_adapter.retry.time.sleep", waits.append)
+    assert _call_with_retry(operation, base_wait=2.0) == "ok"
+    assert calls == 3
+    assert waits == [2.0, 4.0]
+
+
+def test_network_errors_retry_with_wait_cap(monkeypatch) -> None:
+    calls = 0
+    waits = []
+
+    def operation(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls < 6:
+            raise TimeoutError("offline")
+        return "ok"
+
+    monkeypatch.setattr("market_breadth.data_adapter.retry.time.sleep", waits.append)
+    assert _call_with_retry(operation, base_wait=10.0) == "ok"
+    assert calls == 6
+    assert waits == [10.0, 20.0, 30.0, 30.0, 30.0]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("authentication failed"), DataContractError("bad schema")])
+def test_authentication_and_schema_failures_are_not_swallowed(failure) -> None:
+    def operation(**kwargs):
+        raise failure
+
+    with pytest.raises(type(failure), match=str(failure)):
+        _call_with_retry(operation)
+
+
+def test_stock_detail_batches_sorted_symbols_in_groups_of_200(monkeypatch) -> None:
+    calls = []
+
+    def get_stock_detail(*, symbol, status):
+        calls.append((symbol, status))
+        return pd.DataFrame()
+
+    symbols = [f"{index:06d}.SZ" for index in range(401, 0, -1)]
+    monkeypatch.setattr(panda_adapter.panda_data, "get_stock_detail", get_stock_detail)
+    PandaDataGateway().stock_detail(symbols)
+
+    assert [len(symbols) for symbols, _ in calls] == [200, 200, 1]
+    assert calls[0][0] == sorted(set(symbols))[:200]
+    assert calls[1][0] == sorted(set(symbols))[200:400]
+    assert calls[2][0] == sorted(set(symbols))[400:]
+    assert all(status is None for _, status in calls)
