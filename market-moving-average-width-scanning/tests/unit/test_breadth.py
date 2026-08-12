@@ -55,6 +55,24 @@ def test_breadth_uses_calculable_count_not_eligible_count() -> None:
     assert row["coverage"] == 2 / 3
 
 
+def test_breadth_allows_membership_in_multiple_universes() -> None:
+    membership = pd.DataFrame(
+        {
+            "date": ["2026-01-05", "2026-01-05"],
+            "universe": ["all_a", "large_cap"],
+            "symbol": ["000001.SZ", "000001.SZ"],
+            "included": [True, True],
+        }
+    )
+
+    got = aggregate_breadth(membership, security_mas().iloc[[0]], (120,))
+
+    assert got["universe"].tolist() == ["all_a", "large_cap"]
+    assert got["eligible_count"].tolist() == [1, 1]
+    assert got["calculable_count"].tolist() == [1, 1]
+    assert got["above_ma_count"].tolist() == [1, 1]
+
+
 def test_breadth_marks_missing_calculable_members() -> None:
     membership = membership_with_one_short_history().iloc[[2]].copy()
     got = aggregate_breadth(membership, security_mas(), (120,))

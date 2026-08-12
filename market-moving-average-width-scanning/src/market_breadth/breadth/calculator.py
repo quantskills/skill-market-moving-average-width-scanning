@@ -70,7 +70,14 @@ def aggregate_breadth(
     included = membership.loc[membership["included"].eq(True)].copy()
     if included.duplicated(["date", "universe", "symbol"]).any():
         raise DataContractError("duplicate included membership keys: date,universe,symbol")
-    joined = included.merge(security_mas, on=["date", "symbol"], how="left", validate="one_to_one")
+    if security_mas.duplicated(["date", "symbol"]).any():
+        raise DataContractError("duplicate security MA keys: date,symbol")
+    joined = included.merge(
+        security_mas,
+        on=["date", "symbol"],
+        how="left",
+        validate="many_to_one",
+    )
 
     rows = []
     for (date, universe), group in joined.groupby(["date", "universe"], sort=True):
