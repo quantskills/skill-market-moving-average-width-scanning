@@ -46,7 +46,18 @@ def _concat_unique(frames: list[pd.DataFrame], keys: list[str]) -> pd.DataFrame:
     return out
 
 
+def _refresh_panda_auth() -> None:
+    username, password = credentials_from_env()
+    panda_data.init_token(username=username, password=password)
+
+
 class PandaDataGateway:
+    def __init__(self, refresh_auth=None) -> None:
+        self._refresh_auth = refresh_auth or _refresh_panda_auth
+
+    def _call(self, fn, **kwargs):
+        return _call_with_retry(fn, refresh_auth=self._refresh_auth, **kwargs)
+
     @classmethod
     def from_environment(cls) -> "PandaDataGateway":
         username, password = credentials_from_env()
@@ -54,7 +65,7 @@ class PandaDataGateway:
         return cls()
 
     def trade_calendar(self, start_date: str, end_date: str) -> pd.DataFrame:
-        raw = _call_with_retry(
+        raw = self._call(
             panda_data.get_trade_cal,
             start_date=sdk_date(start_date),
             end_date=sdk_date(end_date),
@@ -65,14 +76,14 @@ class PandaDataGateway:
 
     def trade_list(self, date: str) -> pd.DataFrame:
         return normalize_passthrough(
-            _call_with_retry(panda_data.get_trade_list, date=sdk_date(date), exchange="SH")
+            self._call(panda_data.get_trade_list, date=sdk_date(date), exchange="SH")
         )
 
     def stock_daily(self, symbols: list[str], start_date: str, end_date: str) -> pd.DataFrame:
         frames: list[pd.DataFrame] = []
         for batch in symbol_batches(symbols):
             for chunk_start, chunk_end in date_chunks(start_date, end_date):
-                raw = _call_with_retry(
+                raw = self._call(
                     panda_data.get_stock_daily,
                     symbol=batch,
                     start_date=chunk_start,
@@ -87,7 +98,7 @@ class PandaDataGateway:
         for batch in symbol_batches(symbols):
             frames.append(
                 normalize_passthrough(
-                    _call_with_retry(
+                    self._call(
                         panda_data.get_stock_detail, symbol=batch, status=None
                     )
                 )
@@ -96,11 +107,11 @@ class PandaDataGateway:
 
     def index_detail(self) -> pd.DataFrame:
         return normalize_passthrough(
-            _call_with_retry(panda_data.get_index_detail, symbol=None, status=1)
+            self._call(panda_data.get_index_detail, symbol=None, status=1)
         )
 
     def index_weights(self, index_symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
-        raw = _call_with_retry(
+        raw = self._call(
             panda_data.get_index_weights,
             index_symbol=index_symbol,
             start_date=sdk_date(start_date),
@@ -112,7 +123,7 @@ class PandaDataGateway:
         frames: list[pd.DataFrame] = []
         for batch in symbol_batches(symbols):
             for chunk_start, chunk_end in date_chunks(start_date, end_date):
-                raw = _call_with_retry(
+                raw = self._call(
                     panda_data.get_index_daily,
                     symbol=batch,
                     start_date=chunk_start,

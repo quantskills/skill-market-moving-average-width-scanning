@@ -28,11 +28,19 @@ def _rename_aliases(raw: pd.DataFrame, aliases: dict[str, tuple[str, ...]]) -> p
     return raw.rename(columns=rename)
 
 
+def _normalize_close(values: pd.Series) -> pd.Series:
+    normalized = pd.to_numeric(values, errors="coerce")
+    invalid = values.notna() & normalized.isna()
+    if invalid.any():
+        raise DataContractError("close contains nonnumeric values")
+    return normalized
+
+
 def normalize_daily(raw: pd.DataFrame) -> pd.DataFrame:
     renamed = _rename_aliases(raw, DAILY_ALIASES)
     out = renamed[["date", "symbol", "close", "trade_status", "name"]].copy()
     out["date"] = pd.to_datetime(out["date"], errors="raise").dt.strftime("%Y-%m-%d")
-    out["close"] = pd.to_numeric(out["close"], errors="coerce")
+    out["close"] = _normalize_close(out["close"])
     if out.duplicated(["date", "symbol"]).any():
         raise DataContractError("duplicate daily date+symbol rows")
     return out.sort_values(["symbol", "date"]).reset_index(drop=True)
@@ -42,7 +50,7 @@ def normalize_index_daily(raw: pd.DataFrame) -> pd.DataFrame:
     aliases = {"date": ("date", "trade_date"), "symbol": ("symbol", "index_symbol"), "close": ("close",)}
     out = _rename_aliases(raw, aliases)[["date", "symbol", "close"]].copy()
     out["date"] = pd.to_datetime(out["date"], errors="raise").dt.strftime("%Y-%m-%d")
-    out["close"] = pd.to_numeric(out["close"], errors="coerce")
+    out["close"] = _normalize_close(out["close"])
     if out.duplicated(["date", "symbol"]).any():
         raise DataContractError("duplicate index daily date+symbol rows")
     return out.sort_values(["symbol", "date"]).reset_index(drop=True)

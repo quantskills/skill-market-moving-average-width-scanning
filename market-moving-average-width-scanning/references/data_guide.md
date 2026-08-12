@@ -42,6 +42,6 @@ until their downstream contracts are defined.
 ## Retry policy
 
 At most six attempts are made. Error code `200004` re-authenticates from the
-environment and retries; rate-limit code `500010` and timeout/connection/OS
+environment and retries; rate-limit codes `500001` and `500010` and timeout/connection/OS
 errors use bounded exponential waits capped at 30 seconds. Authentication and
 schema errors are not swallowed.

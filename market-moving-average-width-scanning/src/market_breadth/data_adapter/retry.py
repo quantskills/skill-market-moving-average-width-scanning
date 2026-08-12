@@ -14,6 +14,8 @@ from panda_data.exceptions import ServiceError
 
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
+TOKEN_EXPIRED_CODE = "200004"
+RATE_LIMIT_CODES = {"500001", "500010"}
 
 
 def date_chunks(
@@ -48,7 +50,8 @@ def symbol_batches(symbols: list[str], *, batch_size: int = 200) -> list[list[st
 
 
 def _call_with_retry(
-    fn: Callable[..., T], *, attempts: int = 6, base_wait: float = 1.0, **kwargs: object
+    fn: Callable[..., T], *, attempts: int = 6, base_wait: float = 1.0,
+    refresh_auth: Callable[[], object] | None = None, **kwargs: object
 ) -> T:
     if attempts <= 0:
         raise ValueError("attempts must be positive")
@@ -59,14 +62,17 @@ def _call_with_retry(
             return fn(**kwargs)
         except ServiceError as exc:
             message = str(exc)
-            if "200004" in message and attempt + 1 < attempts:
-                from .panda import credentials_from_env, panda_data
-
-                username, password = credentials_from_env()
-                panda_data.init_token(username=username, password=password)
+            code = str(getattr(exc, "code", ""))
+            if (code == TOKEN_EXPIRED_CODE or TOKEN_EXPIRED_CODE in message) and attempt + 1 < attempts:
+                if refresh_auth is None:
+                    raise
+                refresh_auth()
                 logger.warning("PandaData token expired; re-authenticating")
                 continue
-            if "500010" not in message or attempt + 1 == attempts:
+            if (
+                code not in RATE_LIMIT_CODES
+                and not any(rate_code in message for rate_code in RATE_LIMIT_CODES)
+            ) or attempt + 1 == attempts:
                 raise
             logger.warning("PandaData rate limit; retrying attempt %d", attempt + 2)
         except (TimeoutError, ConnectionError, OSError):

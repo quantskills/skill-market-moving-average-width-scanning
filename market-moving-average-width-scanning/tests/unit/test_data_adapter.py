@@ -31,6 +31,34 @@ def test_daily_aliases_normalize_to_stable_schema() -> None:
     assert got.loc[0, "date"] == "2026-08-11"
 
 
+def test_daily_close_preserves_nulls_but_rejects_nonnumeric_values() -> None:
+    raw = pd.DataFrame(
+        {
+            "trade_date": ["20260811", "20260812"],
+            "stock_symbol": ["000001.SZ", "000002.SZ"],
+            "close": [None, "not-a-number"],
+            "trade_status": [1, 1],
+            "name": ["平安银行", "万科A"],
+        }
+    )
+    with pytest.raises(DataContractError, match="close"):
+        normalize_daily(raw)
+
+
+def test_daily_close_nulls_remain_null() -> None:
+    raw = pd.DataFrame(
+        {
+            "trade_date": ["20260811"],
+            "stock_symbol": ["000001.SZ"],
+            "close": [None],
+            "trade_status": [1],
+            "name": ["平安银行"],
+        }
+    )
+    got = normalize_daily(raw)
+    assert pd.isna(got.loc[0, "close"])
+
+
 def test_request_chunks_stay_below_sdk_limit() -> None:
     chunks = date_chunks("20200101", "20260811", max_calendar_days=1460)
     assert chunks[0][0] == "20200101"
@@ -49,22 +77,16 @@ def test_token_expiry_refreshes_and_retries(monkeypatch) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise ServiceError("service error 200004")
+            raise ServiceError("token expired", code=200004)
         return "ok"
 
-    monkeypatch.setenv("PANDA_DATA_USERNAME", "user")
-    monkeypatch.setenv("PANDA_DATA_PASSWORD", "password")
-    monkeypatch.setattr(
-        panda_adapter.panda_data,
-        "init_token",
-        lambda **kwargs: refreshes.append(kwargs),
-    )
-    assert _call_with_retry(operation) == "ok"
+    assert _call_with_retry(operation, refresh_auth=lambda: refreshes.append(True)) == "ok"
     assert calls == 2
-    assert refreshes == [{"username": "user", "password": "password"}]
+    assert refreshes == [True]
 
 
-def test_rate_limit_retries_with_bounded_waits(monkeypatch) -> None:
+@pytest.mark.parametrize("code", [500001, 500010])
+def test_rate_limit_codes_retry_with_bounded_waits(monkeypatch, code) -> None:
     calls = 0
     waits = []
 
@@ -72,7 +94,7 @@ def test_rate_limit_retries_with_bounded_waits(monkeypatch) -> None:
         nonlocal calls
         calls += 1
         if calls < 3:
-            raise ServiceError("service error 500010")
+            raise ServiceError("rate limited", code=code)
         return "ok"
 
     monkeypatch.setattr("market_breadth.data_adapter.retry.time.sleep", waits.append)
