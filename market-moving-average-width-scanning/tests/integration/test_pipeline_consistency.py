@@ -42,6 +42,7 @@ class FakeGateway:
     }
 
     def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
         self._calendar = pd.DataFrame({
             "date": pd.date_range("2024-01-01", "2026-03-31", freq="B").strftime("%Y-%m-%d"),
             "is_trading_day": 1,
@@ -65,12 +66,14 @@ class FakeGateway:
         ].tolist()
 
     def trade_calendar(self, start_date: str, end_date: str) -> pd.DataFrame:
+        self.calls.append(("trade_calendar", start_date, end_date))
         return self._calendar.loc[self._calendar["date"].between(start_date, end_date)].copy()
 
     def trade_list(self, date: str) -> pd.DataFrame:
         return pd.DataFrame({"date": self.symbols, "symbol": self.symbols}).assign(date=date)
 
     def stock_daily(self, symbols: list[str], start_date: str, end_date: str) -> pd.DataFrame:
+        self.calls.append(("stock_daily", start_date, end_date))
         return self._prices.loc[
             self._prices["symbol"].isin(symbols)
             & self._prices["date"].between(start_date, end_date)
@@ -118,3 +121,38 @@ def test_backfill_equals_repeated_daily_runs(fake_gateway, settings, tmp_path) -
     pd.testing.assert_frame_equal(
         canonicalize(batch.breadth), canonicalize(daily), check_dtype=True
     )
+
+
+def test_daily_reuses_persisted_history_across_gateway_instances(fake_gateway, settings, tmp_path) -> None:
+    output_root = tmp_path / "history"
+    run_daily(fake_gateway, settings, "2026-03-31", output_root)
+    replacement = FakeGateway()
+    got = run_daily(replacement, settings, "2026-03-31", output_root)
+    assert not replacement.calls
+    assert got.breadth["date"].astype(str).eq("2026-03-31").all()
+
+
+def test_daily_fetches_incremental_tail_with_warmup(fake_gateway, settings, tmp_path) -> None:
+    output_root = tmp_path / "history"
+    run_daily(fake_gateway, settings, "2026-03-30", output_root)
+    fake_gateway.calls.clear()
+    run_daily(fake_gateway, settings, "2026-03-31", output_root)
+    stock_calls = [call for call in fake_gateway.calls if call[0] == "stock_daily"]
+    assert stock_calls == [("stock_daily", "2025-08-19", "2026-03-31")]
+
+
+def test_revision_fetch_includes_warmup_overlap_and_persists_reason(fake_gateway, settings, tmp_path) -> None:
+    output_root = tmp_path / "history"
+    result = run_daily(
+        fake_gateway, settings, "2026-03-31", output_root,
+        recompute_start_date="2026-03-27", revision_reason="late source correction",
+    )
+    stock_calls = [call for call in fake_gateway.calls if call[0] == "stock_daily"]
+    assert stock_calls[-1] == ("stock_daily", "2025-08-15", "2026-03-31")
+    assert result.revision_reason == "late source correction"
+    assert result.quality["revision_reason"].eq("late source correction").all()
+
+    replacement = FakeGateway()
+    loaded = run_daily(replacement, settings, "2026-03-31", output_root)
+    assert not replacement.calls
+    assert loaded.revision_reason == "late source correction"

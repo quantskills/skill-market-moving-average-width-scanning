@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from market_breadth.errors import InsufficientCoverageError
+from market_breadth.models import Settings
+from market_breadth.pipeline.backfill import trading_date_offset
+from market_breadth.pipeline.common import _prepare_market_inputs
+from market_breadth.storage.cache import cache_key, read_cache, write_cache
+
+
+def test_cache_identity_includes_revisions_and_date_range(tmp_path) -> None:
+    params = {"symbol": "000001.SZ"}
+    base = dict(
+        rule_revision="rules-v1", data_revision="data-v1", source_revision="source-v1",
+        date_start="2026-01-01", date_end="2026-01-31",
+    )
+    key = cache_key("pipeline_result", params, "data-v1", **base)
+    for field, value in {
+        "rule_revision": "rules-v2", "data_revision": "data-v2",
+        "source_revision": "source-v2", "date_start": "2026-01-02",
+        "date_end": "2026-02-01",
+    }.items():
+        changed = {**base, field: value}
+        assert cache_key("pipeline_result", params, "data-v1", **changed) != key
+
+    write_cache(tmp_path, "pipeline_result", params, "data-v1", {"rows": [1]}, **base)
+    assert read_cache(tmp_path, "pipeline_result", params, "data-v1", **base) == {"rows": [1]}
+    assert read_cache(tmp_path, "pipeline_result", params, "data-v1", **{**base, "source_revision": "source-v2"}) is None
+
+
+def test_trading_date_offset_requires_warmup_history() -> None:
+    calendar = pd.DataFrame({"date": ["2026-01-02", "2026-01-05"]})
+    with pytest.raises(InsufficientCoverageError):
+        trading_date_offset(calendar, "2026-01-02", -1)
+    with pytest.raises(InsufficientCoverageError):
+        trading_date_offset(calendar, "2026-01-04", -1)
+
+
+def test_prepare_market_inputs_uses_configured_peak_parameters(monkeypatch) -> None:
+    calls: list[tuple[int, float]] = []
+
+    def fake_confirm(values, lookback, min_drop):
+        calls.append((lookback, min_drop))
+        return pd.DataFrame({"confirmed": [True]}, index=values.index)
+
+    monkeypatch.setattr("market_breadth.pipeline.common.confirm_peaks", fake_confirm)
+    monkeypatch.setattr("market_breadth.pipeline.common.classify_arrangement", lambda row, tolerance: "aligned")
+    derived = pd.DataFrame({
+        "date": ["2026-01-02"], "universe": ["all_a"], "ma_window": [20],
+        "return_20d": [0.1], "ma20_breadth": [0.7], "ma20_change_5d": [0.1],
+        "ma20_change_20d": [0.2], "ma20_percentile": [0.8],
+        "ma20_change_5d_percentile": [0.8],
+        "ma5_breadth": [0.6], "ma60_breadth": [0.8], "ma120_breadth": [0.9],
+    })
+    settings = Settings(
+        rule_version="rules-v1", data_version="data-v1", source_revision="source-v7",
+        price_mode="unadjusted", ma_windows=(20,), percentile_window=20,
+        change_windows=(5, 20), min_listing_days=1, coverage_block_below=0.8,
+        coverage_warn_below=0.9, low_percentile=0.1, high_percentile=0.9,
+        confirm_days=2, arrangement_tolerance=0.01, peak_lookback=7,
+        peak_min_drop=0.13, benchmark_names={},
+    )
+    got = _prepare_market_inputs(derived, settings)
+    assert calls == [(7, 0.13)]
+    assert got["peak_decay"].tolist() == [True]

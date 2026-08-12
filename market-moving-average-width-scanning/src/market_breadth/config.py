@@ -128,4 +128,5 @@ def load_settings(path: Path) -> Settings:
         peak_lookback=peak_lookback,
         peak_min_drop=peak_min_drop,
         benchmark_names=_ImmutableDict(benchmark_names),
+        source_revision=data.get("source_revision", "source-v1"),
     )

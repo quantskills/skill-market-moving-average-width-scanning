@@ -6,15 +6,19 @@ from datetime import date as date_type
 from pathlib import Path
 
 import pandas as pd
+from io import StringIO
+import json
 
 from market_breadth.data_adapter.benchmarks import resolve_benchmark_symbols
 from market_breadth.data_adapter.gateway import MarketDataGateway
+from market_breadth.errors import InsufficientCoverageError
 from market_breadth.models import Settings
 from market_breadth.pipeline.common import (
     NormalizedInputs,
     PipelineResult,
     calculate_range,
 )
+from market_breadth.storage.cache import write_cache
 
 
 _RESULT_CACHE: dict[tuple[int, int], list[PipelineResult]] = {}
@@ -27,8 +31,14 @@ def trading_dates_between(calendar: pd.DataFrame, start_date: str, end_date: str
 
 def trading_date_offset(calendar: pd.DataFrame, requested_date: str, rows: int) -> str:
     dates = sorted(pd.to_datetime(calendar["date"], errors="raise").dt.strftime("%Y-%m-%d").unique())
-    position = dates.index(requested_date)
-    return dates[max(0, position + rows)]
+    if requested_date not in dates:
+        raise InsufficientCoverageError(f"calendar does not contain requested date {requested_date}")
+    position = dates.index(requested_date) + rows
+    if position < 0 or position >= len(dates):
+        raise InsufficientCoverageError(
+            f"calendar does not cover {rows} trading rows from {requested_date}"
+        )
+    return dates[position]
 
 
 def fetch_and_normalize(
@@ -72,6 +82,106 @@ def slice_result_dates(result: PipelineResult, dates: set[str]) -> PipelineResul
         sliced(result.index_comparison), sliced(result.pairwise_spreads),
         {date: result.daily_payloads[date] for date in sorted(dates) if date in result.daily_payloads},
         sliced(result.quality),
+        result.revision_reason,
+    )
+
+
+def _frame_payload(frame: pd.DataFrame) -> str:
+    return frame.to_json(orient="split", date_format="iso", date_unit="ns")
+
+
+def _frame_from_payload(payload: str) -> pd.DataFrame:
+    return pd.read_json(StringIO(payload), orient="split")
+
+
+def result_to_cache_payload(result: PipelineResult) -> dict[str, object]:
+    return {
+        "universe_membership": _frame_payload(result.universe_membership),
+        "breadth": _frame_payload(result.breadth),
+        "derived_indicators": _frame_payload(result.derived_indicators),
+        "market_states": _frame_payload(result.market_states),
+        "index_comparison": _frame_payload(result.index_comparison),
+        "pairwise_spreads": _frame_payload(result.pairwise_spreads),
+        "quality": _frame_payload(result.quality),
+        "daily_payloads": result.daily_payloads,
+        "revision_reason": result.revision_reason,
+    }
+
+
+def result_from_cache_payload(payload: dict[str, object]) -> PipelineResult:
+    return PipelineResult(
+        _frame_from_payload(str(payload["universe_membership"])),
+        _frame_from_payload(str(payload["breadth"])),
+        _frame_from_payload(str(payload["derived_indicators"])),
+        _frame_from_payload(str(payload["market_states"])),
+        _frame_from_payload(str(payload["index_comparison"])),
+        _frame_from_payload(str(payload["pairwise_spreads"])),
+        dict(payload["daily_payloads"]),
+        _frame_from_payload(str(payload["quality"])),
+        payload.get("revision_reason"),
+    )
+
+
+def _cache_contract(settings: Settings) -> dict[str, str]:
+    return {
+        "rule_revision": settings.rule_version,
+        "data_revision": settings.data_version,
+        "source_revision": settings.source_revision,
+    }
+
+
+def load_persisted_result(root: Path, settings: Settings) -> tuple[PipelineResult, dict[str, object]] | None:
+    entries = root / "entries"
+    if not entries.exists():
+        return None
+    contract = _cache_contract(settings)
+    candidates: list[tuple[str, int, dict[str, object]]] = []
+    for path in entries.glob("*.json"):
+        try:
+            envelope = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if envelope.get("endpoint") != "pipeline_result":
+            continue
+        if any(envelope.get(key) != value for key, value in contract.items()):
+            continue
+        if not isinstance(envelope.get("payload"), dict):
+            continue
+        candidates.append((str(envelope.get("date_end", "")), path.stat().st_mtime_ns, envelope))
+    if not candidates:
+        return None
+    _, _, envelope = max(candidates, key=lambda item: (item[0], item[1]))
+    return result_from_cache_payload(envelope["payload"]), envelope
+
+
+def persist_result(root: Path, result: PipelineResult, date_start: str, date_end: str, settings: Settings) -> Path:
+    contract = _cache_contract(settings)
+    return write_cache(
+        root, "pipeline_result", {"kind": "historical"}, settings.data_version,
+        result_to_cache_payload(result), date_start=date_start, date_end=date_end,
+        **contract, metadata={"revision_reason": result.revision_reason},
+    )
+
+
+def merge_results(history: PipelineResult, update: PipelineResult) -> PipelineResult:
+    def merged(left: pd.DataFrame, right: pd.DataFrame) -> pd.DataFrame:
+        if "date" not in left.columns or "date" not in right.columns:
+            return right.copy()
+        combined = pd.concat([left, right], ignore_index=True)
+        date_columns = [column for column in ("date", "universe", "symbol", "ma_window", "left_index", "right_index") if column in combined]
+        return combined.drop_duplicates(date_columns, keep="last").sort_values(date_columns, kind="mergesort").reset_index(drop=True)
+
+    payloads = {**history.daily_payloads, **update.daily_payloads}
+    return PipelineResult(
+        merged(history.universe_membership, update.universe_membership),
+        merged(history.breadth, update.breadth),
+        merged(history.derived_indicators, update.derived_indicators),
+        merged(history.market_states, update.market_states),
+        merged(history.index_comparison, update.index_comparison),
+        merged(history.pairwise_spreads, update.pairwise_spreads),
+        payloads,
+        merged(history.quality, update.quality),
+        update.revision_reason or history.revision_reason,
     )
 
 
@@ -82,7 +192,6 @@ def run_backfill(
     end_date: str | None = None,
     output_root: Path | None = None,
 ) -> PipelineResult:
-    del output_root
     if start_date is None or end_date is None:
         end_date = end_date or date_type.today().isoformat()
         start_date = start_date or (pd.Timestamp(end_date) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
@@ -97,6 +206,8 @@ def run_backfill(
     inputs = fetch_and_normalize(gateway, fetch_start, requested_dates[-1], settings)
     full_result = calculate_range(inputs, settings)
     _RESULT_CACHE.setdefault((id(gateway), id(settings)), []).append(full_result)
+    if output_root is not None:
+        persist_result(output_root, full_result, fetch_start, requested_dates[-1], settings)
     return slice_result_dates(full_result, set(requested_dates))
 
 
@@ -107,4 +218,4 @@ def cached_result_for_date(gateway: MarketDataGateway, settings: Settings, date:
     return None
 
 
-__all__ = ["cached_result_for_date", "fetch_and_normalize", "run_backfill", "slice_result_dates", "trading_date_offset", "trading_dates_between"]
+__all__ = ["cached_result_for_date", "fetch_and_normalize", "load_persisted_result", "merge_results", "persist_result", "result_from_cache_payload", "result_to_cache_payload", "run_backfill", "slice_result_dates", "trading_date_offset", "trading_dates_between"]

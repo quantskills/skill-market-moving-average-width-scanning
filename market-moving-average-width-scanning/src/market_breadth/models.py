@@ -48,3 +48,4 @@ class Settings:
     peak_lookback: int
     peak_min_drop: float
     benchmark_names: dict[str, str]
+    source_revision: str = "source-v1"

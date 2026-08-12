@@ -12,6 +12,9 @@ from market_breadth.models import Settings
 from market_breadth.pipeline.backfill import (
     cached_result_for_date,
     fetch_and_normalize,
+    load_persisted_result,
+    merge_results,
+    persist_result,
     slice_result_dates,
     trading_date_offset,
     trading_dates_between,
@@ -28,10 +31,16 @@ def run_daily(
     recompute_start_date: str | None = None,
     revision_reason: str | None = None,
 ):
-    del output_root
     if recompute_start_date is not None and not revision_reason:
         raise ValueError("revision_reason is required with recompute_start_date")
     if recompute_start_date is None:
+        if output_root is not None:
+            persisted = load_persisted_result(output_root, settings)
+            if persisted is not None:
+                cached, _ = persisted
+                cached_dates = set(pd.to_datetime(cached.breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d"))
+                if date in cached_dates:
+                    return slice_result_dates(cached, {date})
         cached = cached_result_for_date(gateway, settings, date)
         if cached is not None:
             return slice_result_dates(cached, {date})
@@ -42,12 +51,25 @@ def run_daily(
     requested = trading_dates_between(calendar, date, date)
     if not requested:
         raise ValueError(f"{date} is not a completed trading day")
-    start = recompute_start_date or trading_date_offset(calendar, date, -warmup_rows)
+    revision_start = recompute_start_date or date
+    start = trading_date_offset(calendar, revision_start, -warmup_rows)
     inputs = fetch_and_normalize(gateway, start, date, settings)
-    result = slice_result_dates(calculate_range(inputs, settings), {date})
+    calculated = calculate_range(inputs, settings)
     if revision_reason:
-        result = replace(result, quality=result.quality.assign(revision_reason=revision_reason))
-    return result
+        calculated = replace(
+            calculated,
+            revision_reason=revision_reason,
+            quality=calculated.quality.assign(revision_reason=revision_reason),
+        )
+    if output_root is not None:
+        persisted = load_persisted_result(output_root, settings)
+        if persisted is not None:
+            result = merge_results(persisted[0], calculated)
+        else:
+            result = calculated
+        persist_result(output_root, result, start, date, settings)
+        return slice_result_dates(result, {date})
+    return slice_result_dates(calculated, {date})
 
 
 __all__ = ["run_daily"]

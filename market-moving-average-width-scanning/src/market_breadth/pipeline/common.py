@@ -42,6 +42,7 @@ class PipelineResult:
     pairwise_spreads: pd.DataFrame
     daily_payloads: dict[str, dict[str, object]]
     quality: pd.DataFrame
+    revision_reason: str | None = None
 
 
 def _dates(inputs: NormalizedInputs) -> list[str]:
@@ -125,7 +126,16 @@ def _prepare_market_inputs(derived: pd.DataFrame, settings: Settings) -> pd.Data
             token in column for token in ("_breadth", "_change_", "_percentile")
         )
     ]
-    return out.loc[out[required].notna().all(axis=1)].reset_index(drop=True)
+    out = out.loc[out[required].notna().all(axis=1)].reset_index(drop=True)
+    for universe, indices in out.groupby("universe", sort=False).groups.items():
+        ordered = out.loc[indices].sort_values("date", kind="mergesort")
+        peaks = confirm_peaks(
+            ordered.set_index(pd.to_datetime(ordered["date"]))["ma20_breadth"],
+            settings.peak_lookback,
+            settings.peak_min_drop,
+        )
+        out.loc[ordered.index, "peak_decay"] = peaks["confirmed"].to_numpy(dtype=bool)
+    return out
 
 
 def classify_all_states(
