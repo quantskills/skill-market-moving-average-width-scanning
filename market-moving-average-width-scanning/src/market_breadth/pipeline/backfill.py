@@ -18,7 +18,7 @@ from market_breadth.pipeline.common import (
     PipelineResult,
     calculate_range,
 )
-from market_breadth.storage.cache import write_cache
+from market_breadth.storage.cache import validate_cache, write_cache
 
 
 _RESULT_CACHE: dict[tuple[int, int], list[PipelineResult]] = {}
@@ -141,17 +141,28 @@ def load_persisted_result(root: Path, settings: Settings) -> tuple[PipelineResul
             envelope = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        if envelope.get("endpoint") != "pipeline_result":
+        date_start = envelope.get("date_start")
+        date_end = envelope.get("date_end")
+        if not validate_cache(
+            envelope, "pipeline_result", {"kind": "historical"}, settings.data_version,
+            rule_revision=contract["rule_revision"], data_revision=contract["data_revision"],
+            source_revision=contract["source_revision"], date_start=date_start,
+            date_end=date_end, require_date_range=True,
+        ) or not isinstance(envelope.get("payload"), dict):
             continue
-        if any(envelope.get(key) != value for key, value in contract.items()):
+        try:
+            modified = path.stat().st_mtime_ns
+        except OSError:
             continue
-        if not isinstance(envelope.get("payload"), dict):
-            continue
-        candidates.append((str(envelope.get("date_end", "")), path.stat().st_mtime_ns, envelope))
+        candidates.append((str(date_end), modified, envelope))
     if not candidates:
         return None
     _, _, envelope = max(candidates, key=lambda item: (item[0], item[1]))
-    return result_from_cache_payload(envelope["payload"]), envelope
+    try:
+        result = result_from_cache_payload(envelope["payload"])
+    except (KeyError, TypeError, ValueError, pd.errors.ParserError):
+        return None
+    return result, envelope
 
 
 def persist_result(root: Path, result: PipelineResult, date_start: str, date_end: str, settings: Settings) -> Path:

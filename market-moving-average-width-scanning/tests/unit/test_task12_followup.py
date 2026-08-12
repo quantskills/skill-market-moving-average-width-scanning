@@ -1,13 +1,81 @@
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 
 from market_breadth.errors import InsufficientCoverageError
 from market_breadth.models import Settings
-from market_breadth.pipeline.backfill import trading_date_offset
+from market_breadth.pipeline.backfill import (
+    load_persisted_result,
+    result_to_cache_payload,
+    trading_date_offset,
+)
+from market_breadth.pipeline.common import PipelineResult
 from market_breadth.pipeline.common import _prepare_market_inputs
 from market_breadth.storage.cache import cache_key, read_cache, write_cache
+
+
+def _settings() -> Settings:
+    return Settings(
+        rule_version="rules-v1", data_version="data-v1", source_revision="source-v1",
+        price_mode="unadjusted", ma_windows=(5, 20, 60, 120), percentile_window=20,
+        change_windows=(5, 20), min_listing_days=1, coverage_block_below=0.8,
+        coverage_warn_below=0.9, low_percentile=0.1, high_percentile=0.9,
+        confirm_days=2, arrangement_tolerance=0.01, peak_lookback=20,
+        peak_min_drop=0.05, benchmark_names={},
+    )
+
+
+def _persisted_result_payload() -> dict[str, object]:
+    frame = pd.DataFrame({"date": ["2026-01-02"]})
+    result = PipelineResult(frame, frame, frame, frame, frame, frame, {}, frame)
+    return result_to_cache_payload(result)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cache_key", "wrong-key"),
+        ("schema_version", "schema-v2"),
+        ("data_contract_version", "data-v2"),
+        ("params", {"kind": "other"}),
+        ("date_start", "2026-01-02"),
+        ("date_end", "2026-01-01"),
+        ("endpoint", "other_endpoint"),
+        ("rule_revision", "rules-v2"),
+        ("data_revision", "data-v2"),
+        ("source_revision", "source-v2"),
+    ],
+)
+def test_load_persisted_result_rejects_any_stale_or_malformed_envelope(
+    tmp_path, field: str, value: object,
+) -> None:
+    settings = _settings()
+    path = write_cache(
+        tmp_path, "pipeline_result", {"kind": "historical"}, settings.data_version,
+        _persisted_result_payload(), date_start="2026-01-01", date_end="2026-01-02",
+        rule_revision=settings.rule_version, data_revision=settings.data_version,
+        source_revision=settings.source_revision,
+    )
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    envelope[field] = value
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+
+    assert load_persisted_result(tmp_path, settings) is None
+
+
+def test_load_persisted_result_rejects_malformed_payload(tmp_path) -> None:
+    settings = _settings()
+    path = write_cache(
+        tmp_path, "pipeline_result", {"kind": "historical"}, settings.data_version,
+        {"not": "a result"}, date_start="2026-01-01", date_end="2026-01-02",
+        rule_revision=settings.rule_version, data_revision=settings.data_version,
+        source_revision=settings.source_revision,
+    )
+
+    assert load_persisted_result(tmp_path, settings) is None
 
 
 def test_cache_identity_includes_revisions_and_date_range(tmp_path) -> None:
