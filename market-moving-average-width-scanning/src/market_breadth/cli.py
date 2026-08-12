@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import random
 from dataclasses import replace
 from datetime import date as date_type, timedelta
@@ -202,14 +203,20 @@ def validate_offline_output(root: Path) -> dict[str, object]:
             + ", ".join(unexpected_root_entries)
         )
     lock_path = root / ".publish.lock"
-    if lock_path.exists() and (lock_path.is_symlink() or not lock_path.is_file()):
+    if os.path.lexists(lock_path) and (lock_path.is_symlink() or not lock_path.is_file()):
         raise ValueError(".publish.lock must be a regular file")
     for name in ("latest", "history"):
         directory = root / name
         if directory.is_symlink() or directory.exists() and not directory.is_dir():
             raise ValueError(f"{name} must be a regular directory")
-        if directory.is_dir() and any(path.is_symlink() for path in directory.rglob("*")):
-            raise ValueError(f"{name} contains a symlink")
+        if directory.is_dir():
+            for path in directory.rglob("*"):
+                if path.is_symlink():
+                    raise ValueError(f"{name} contains a symlink: {path.relative_to(root)}")
+                if not path.is_file():
+                    raise ValueError(
+                        f"filesystem artifact set contains unexpected entry: {path.relative_to(root)}"
+                    )
     manifest_path = root / "MANIFEST.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("manifest is missing")

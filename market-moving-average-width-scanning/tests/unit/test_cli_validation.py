@@ -1,5 +1,6 @@
 from datetime import date
 import json
+import os
 
 import pandas as pd
 import pytest
@@ -80,6 +81,38 @@ def test_offline_output_validation_rejects_unlisted_files(tmp_path) -> None:
     (output / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     with pytest.raises(ValueError, match="unexpected.*latest/unexpected.txt"):
+        cli.validate_offline_output(output)
+
+
+@pytest.mark.parametrize("entry_kind", ["directory", "fifo"])
+def test_offline_output_validation_rejects_unexpected_nonregular_entries(tmp_path, entry_kind) -> None:
+    output = tmp_path / "output"
+    latest = output / "latest"
+    latest.mkdir(parents=True)
+    report = latest / "report.md"
+    report.write_text("# Valid report\n", encoding="utf-8")
+    manifest = {
+        "validation_status": "pass",
+        "output_mode": "markdown",
+        "files": {"latest/report.md": cli._sha256(report)},
+    }
+    (output / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    extra = latest / "unexpected"
+    if entry_kind == "directory":
+        extra.mkdir()
+    else:
+        os.mkfifo(extra)
+
+    with pytest.raises(ValueError, match="unexpected.*latest/unexpected"):
+        cli.validate_offline_output(output)
+
+
+def test_offline_output_validation_rejects_dangling_lock_symlink(tmp_path) -> None:
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / ".publish.lock").symlink_to(tmp_path / "missing.lock")
+
+    with pytest.raises(ValueError, match="publish.lock"):
         cli.validate_offline_output(output)
 
 
