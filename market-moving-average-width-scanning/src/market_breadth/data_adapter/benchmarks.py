@@ -11,6 +11,15 @@ def resolve_benchmark_symbols(
     index_detail: pd.DataFrame,
     benchmark_names: dict[str, str],
 ) -> dict[str, str]:
+    if not isinstance(index_detail, pd.DataFrame):
+        raise DataContractError("benchmark index detail must be a DataFrame")
+    required_columns = {"symbol", "name", "status"}
+    missing_columns = required_columns.difference(index_detail.columns)
+    if missing_columns:
+        raise DataContractError(
+            f"benchmark index detail missing required columns: {sorted(missing_columns)}"
+        )
+
     active = index_detail.loc[index_detail["status"].eq(1)]
     resolved: dict[str, str] = {}
     for universe, name in benchmark_names.items():
