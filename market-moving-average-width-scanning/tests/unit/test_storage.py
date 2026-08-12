@@ -53,6 +53,35 @@ def test_empty_partition_still_rejects_invalid_calendar_date(tmp_path) -> None:
         write_partition(empty, tmp_path, table="breadth", date="2026-02-30")
 
 
+def test_partition_cleans_tempfile_when_conversion_fails(tmp_path, monkeypatch) -> None:
+    import market_breadth.storage.parquet as parquet
+
+    def fail_conversion(*args, **kwargs):
+        raise RuntimeError("conversion failed")
+
+    class FailingTable:
+        from_pandas = staticmethod(fail_conversion)
+
+    monkeypatch.setattr(parquet.pa, "Table", FailingTable)
+    with pytest.raises(RuntimeError, match="conversion failed"):
+        write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
+    assert not list(tmp_path.rglob(".*.tmp"))
+
+
+def test_partition_enforces_canonical_column_types(tmp_path) -> None:
+    invalid = breadth_fixture().assign(breadth=["0.5", "0.6"])
+    with pytest.raises(DataContractError, match="breadth"):
+        write_partition(invalid, tmp_path, table="breadth", date="2026-08-11")
+
+
+def test_read_rejects_inconsistent_partition_schemas(tmp_path) -> None:
+    write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
+    next_day = breadth_fixture().assign(date=pd.Timestamp("2026-08-12"), extra=[1, 2])
+    write_partition(next_day, tmp_path, table="breadth", date="2026-08-12")
+    with pytest.raises(DataContractError, match="schema"):
+        read_table(tmp_path, "breadth")
+
+
 def test_partition_writes_and_checks_contract_metadata(tmp_path) -> None:
     path = write_partition(breadth_fixture(), tmp_path, table="breadth", date="2026-08-11")
     metadata = pd.read_parquet(path).attrs
@@ -156,7 +185,7 @@ def test_daily_json_matches_schema(golden_market_state, market_state_schema, tmp
 def test_json_canonicalizes_mapping_order_and_sets(golden_market_state, market_state_schema, tmp_path) -> None:
     payload = dict(golden_market_state)
     payload["benchmark_symbols"] = {"000905.SH", "000300.SH"}
-    payload["data_quality"] = {"status": "pass", "evidence": []}
+    payload["data_quality"] = {"date": "2026-08-11", "status": "pass", "evidence": []}
     from market_breadth.storage.json_output import write_daily_payload
 
     first = tmp_path / "first.json"
@@ -213,6 +242,20 @@ def test_daily_json_enforces_date_format(golden_market_state) -> None:
     settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
     with pytest.raises(Exception, match="date"):
         build_daily_payload("2026-99-99", settings, [], {}, [], [], {}, {})
+
+
+@pytest.mark.parametrize("field", ["confidence", "breadth", "coverage"])
+def test_daily_json_bounds_nested_numeric_fields(golden_market_state, field) -> None:
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    universes = {"all_a": {"date": "2026-08-11", "state": "neutral", field: 1.01}}
+    with pytest.raises(Exception, match=field):
+        build_daily_payload("2026-08-11", settings, [], universes, [], [], {}, {"date": "2026-08-11", "status": "pass"})
+
+
+def test_daily_json_requires_nested_record_date(golden_market_state) -> None:
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    with pytest.raises(Exception, match="date"):
+        build_daily_payload("2026-08-11", settings, [], {"all_a": {"state": "neutral"}}, [], [], {}, {})
 
 
 def test_cache_key_changes_with_data_contract_version() -> None:

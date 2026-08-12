@@ -31,6 +31,17 @@ _STRING_COLUMNS = {"universe_membership": {"universe", "symbol"}, "breadth": {"u
                    "derived_indicators": {"universe"}, "market_states": {"universe", "rule_version"},
                    "index_comparison": {"benchmark_index"},
                    "pairwise_spreads": {"left_index", "right_index"}}
+_CANONICAL_TYPES = {
+    "date": "timestamp[ns]",
+    "universe": "string",
+    "symbol": "string",
+    "ma_window": "int64",
+    "rule_version": "string",
+    "benchmark_index": "string",
+    "left_index": "string",
+    "right_index": "string",
+    "breadth": "double",
+}
 
 
 def _primary_key(table: str) -> list[str]:
@@ -55,7 +66,7 @@ def _normalized(frame: pd.DataFrame, table: str) -> pd.DataFrame:
         if parsed.isna().any() or getattr(parsed.dt, "tz", None) is not None:
             raise DataContractError(f"{table} date column is invalid")
         frame = frame.copy()
-        frame["date"] = parsed.dt.normalize()
+        frame["date"] = parsed.dt.normalize().astype("datetime64[ns]")
     if frame.duplicated(key).any():
         raise DataContractError(f"duplicate primary key in {table}")
     return frame.sort_values(key, kind="mergesort").reset_index(drop=True)
@@ -66,6 +77,28 @@ def _schema_fingerprint(schema: pa.Schema) -> list[dict[str, object]]:
         {"name": field.name, "type": str(field.type), "nullable": field.nullable}
         for field in schema
     ]
+
+
+def _canonical_columns(table: str) -> dict[str, str]:
+    columns = {column: _CANONICAL_TYPES[column] for column in _primary_key(table)}
+    if table == "breadth":
+        columns["breadth"] = _CANONICAL_TYPES["breadth"]
+    return columns
+
+
+def _validate_canonical_schema(schema: pa.Schema, table: str) -> None:
+    fields = {field.name: field for field in schema}
+    expected = _canonical_columns(table)
+    missing = sorted(set(expected) - set(fields))
+    if missing:
+        raise DataContractError(f"{table} missing canonical columns: {missing}")
+    invalid = [
+        f"{name}={fields[name].type} (expected {expected[name]})"
+        for name in expected
+        if str(fields[name].type) != expected[name]
+    ]
+    if invalid:
+        raise DataContractError(f"{table} violates canonical schema: {', '.join(invalid)}")
 
 
 def write_partition(frame: pd.DataFrame, root: Path, table: str, date: str) -> Path:
@@ -85,19 +118,21 @@ def write_partition(frame: pd.DataFrame, root: Path, table: str, date: str) -> P
         prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
     )
     temporary = Path(temporary_name)
-    arrow = pa.Table.from_pandas(normalized, preserve_index=False)
-    metadata = dict(arrow.schema.metadata or {})
-    metadata_schema = _schema_fingerprint(arrow.schema)
-    metadata.update({
-        b"market_breadth.contract_version": CONTRACT_VERSION.encode(),
-        b"market_breadth.schema_version": SCHEMA_VERSION.encode(),
-        b"market_breadth.table": table.encode(),
-        b"market_breadth.partition_date": date.encode(),
-        b"market_breadth.primary_key": json.dumps(_primary_key(table)).encode(),
-        b"market_breadth.schema": json.dumps(metadata_schema, sort_keys=True).encode(),
-    })
     try:
         os.close(descriptor)
+        arrow = pa.Table.from_pandas(normalized, preserve_index=False)
+        _validate_canonical_schema(arrow.schema, table)
+        metadata = dict(arrow.schema.metadata or {})
+        metadata_schema = _schema_fingerprint(arrow.schema)
+        metadata.update({
+            b"market_breadth.contract_version": CONTRACT_VERSION.encode(),
+            b"market_breadth.schema_version": SCHEMA_VERSION.encode(),
+            b"market_breadth.table": table.encode(),
+            b"market_breadth.partition_date": date.encode(),
+            b"market_breadth.primary_key": json.dumps(_primary_key(table)).encode(),
+            b"market_breadth.canonical_schema": json.dumps(_canonical_columns(table), sort_keys=True).encode(),
+            b"market_breadth.schema": json.dumps(metadata_schema, sort_keys=True).encode(),
+        })
         pq.write_table(arrow.replace_schema_metadata(metadata), temporary)
         os.replace(temporary, target)
     finally:
@@ -121,6 +156,7 @@ def read_table(root: Path, table: str) -> pd.DataFrame:
     if not paths:
         return pd.DataFrame(columns=PRIMARY_KEYS[table])
     frames = []
+    table_schema = None
     for path in paths:
         partition = path.parent.name.removeprefix("date=")
         if not _DATE_PARTITION.fullmatch(partition):
@@ -139,9 +175,18 @@ def read_table(root: Path, table: str) -> pd.DataFrame:
             if stored_primary_key != _primary_key(table):
                 raise DataContractError(f"invalid primary-key metadata: {path}")
             actual_schema = pq.read_schema(path)
+            _validate_canonical_schema(actual_schema, table)
+            stored_canonical = json.loads(metadata.get(b"market_breadth.canonical_schema", b"null"))
+            if stored_canonical != _canonical_columns(table):
+                raise DataContractError(f"invalid canonical schema metadata: {path}")
             stored_schema = json.loads(metadata.get(b"market_breadth.schema", b"null"))
             if stored_schema != _schema_fingerprint(actual_schema):
                 raise DataContractError(f"invalid schema metadata: {path}")
+            current_schema = _schema_fingerprint(actual_schema)
+            if table_schema is None:
+                table_schema = current_schema
+            elif current_schema != table_schema:
+                raise DataContractError(f"inconsistent partition schema: {path}")
             frame = pd.read_parquet(path)
             parsed_dates = pd.to_datetime(frame["date"], errors="coerce").dt.strftime("%Y-%m-%d")
             if parsed_dates.isna().any() or parsed_dates.ne(partition).any():
