@@ -5,6 +5,7 @@ import pytest
 from market_breadth.errors import DataContractError
 from market_breadth.indicators.divergence import (
     add_index_features,
+    add_divergence_metrics,
     detect_divergence,
 )
 
@@ -45,6 +46,30 @@ def test_index_features_are_grouped_and_prior_highs_are_lagged() -> None:
     assert got.iloc[2]["drawdown"] == pytest.approx(-1 / 11)
 
 
+def test_index_features_use_converted_numeric_close() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a", "a"],
+            "date": pd.date_range("2026-01-01", periods=2),
+            "close": ["10.0", "11.0"],
+        }
+    )
+    got = add_index_features(frame)
+    assert got.iloc[1]["return_1d"] == pytest.approx(0.1)
+
+
+def test_index_features_reject_invalid_close_string() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a"],
+            "date": ["2026-01-01"],
+            "close": ["not-a-number"],
+        }
+    )
+    with pytest.raises(DataContractError, match="close"):
+        add_index_features(frame)
+
+
 def test_new_high_with_breadth_below_peak_is_negative_divergence() -> None:
     row = detect_divergence(
         index_return_20d=0.005,
@@ -82,6 +107,75 @@ def test_strength_requires_both_percentiles() -> None:
     )
     assert one.strength == 0.0
     assert both.strength == pytest.approx(0.98)
+
+
+@pytest.mark.parametrize("value", [True, False, -0.01, 1.01, np.nan, "0.5"])
+def test_percentile_inputs_are_strictly_validated(value: object) -> None:
+    with pytest.raises(DataContractError, match="percentile"):
+        detect_divergence(
+            index_return_20d=0.06,
+            breadth_change_20d=-0.10,
+            index_return_percentile=value,
+            breadth_change_percentile=0.1,
+        )
+
+
+@pytest.mark.parametrize("value", [True, False, 0, -1, 1.5, "2"])
+def test_duration_is_a_positive_integer(value: object) -> None:
+    with pytest.raises(DataContractError, match="duration"):
+        detect_divergence(duration=value)  # type: ignore[arg-type]
+
+
+def test_divergence_metrics_compute_prior_only_percentiles_end_to_end() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a"] * 4,
+            "date": pd.date_range("2026-01-01", periods=4),
+            "index_return_20d": [0.1, 0.2, 0.3, 0.4],
+            "breadth_change_5d": [-0.4, -0.3, -0.2, -0.1],
+        }
+    )
+    got = add_divergence_metrics(frame, percentile_window=2)
+    assert pd.isna(got.iloc[1]["index_return_20d_percentile"])
+    assert got.iloc[2]["index_return_20d_percentile"] == pytest.approx(1.0)
+    assert pd.isna(got.iloc[1]["breadth_change_percentile"])
+    assert got.iloc[2]["breadth_change_percentile"] == pytest.approx(1.0)
+
+    row = detect_divergence(
+        index_return_20d=got.iloc[2]["index_return_20d"],
+        breadth_change_5d=got.iloc[2]["breadth_change_5d"],
+        index_return_percentile=got.iloc[2]["index_return_20d_percentile"],
+        breadth_change_percentile=got.iloc[2]["breadth_change_percentile"],
+    )
+    assert row.strength == pytest.approx(1.0)
+
+
+def test_divergence_percentiles_are_invariant_to_future_extension() -> None:
+    prefix = pd.DataFrame(
+        {
+            "benchmark_index": ["a"] * 3,
+            "date": pd.date_range("2026-01-01", periods=3),
+            "index_return_20d": [0.1, 0.2, 0.3],
+            "breadth_change_5d": [-0.3, -0.2, -0.1],
+        }
+    )
+    future = pd.concat(
+        [
+            prefix,
+            pd.DataFrame(
+                {
+                    "benchmark_index": ["a"],
+                    "date": [pd.Timestamp("2026-01-04")],
+                    "index_return_20d": [99.0],
+                    "breadth_change_5d": [-99.0],
+                }
+            ),
+        ],
+        ignore_index=True,
+    )
+    got_prefix = add_divergence_metrics(prefix, percentile_window=2)
+    got_future = add_divergence_metrics(future, percentile_window=2).iloc[:3]
+    pd.testing.assert_frame_equal(got_prefix, got_future)
 
 
 @pytest.mark.parametrize(

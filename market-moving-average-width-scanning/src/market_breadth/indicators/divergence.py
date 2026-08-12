@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from numbers import Real
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from market_breadth.errors import DataContractError
+from market_breadth.indicators.changes import trailing_percentile
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,7 @@ def add_index_features(frame: pd.DataFrame) -> pd.DataFrame:
         raise DataContractError("close must be finite and non-null")
 
     out = frame.sort_values(["benchmark_index", "date"]).copy()
+    out["close"] = pd.to_numeric(out["close"], errors="raise")
     grouped = out.groupby("benchmark_index", sort=False)["close"]
     for window in (1, 5, 20, 60):
         out[f"return_{window}d"] = grouped.pct_change(window, fill_method=None)
@@ -51,6 +54,46 @@ def add_index_features(frame: pd.DataFrame) -> pd.DataFrame:
     running_high = grouped.cummax()
     out["drawdown"] = out["close"] / running_high - 1.0
     out["trend_sign"] = np.sign(out["return_20d"])
+    return out
+
+
+def add_divergence_metrics(
+    frame: pd.DataFrame, percentile_window: int = 250
+) -> pd.DataFrame:
+    """Add prior-only index-return and breadth-change percentiles.
+
+    The returned percentile columns are the only supported wiring for a
+    row-level divergence calculation; each value uses exactly the preceding
+    observations within its benchmark group.
+    """
+    required = {"benchmark_index", "date", "index_return_20d", "breadth_change_5d"}
+    if not required.issubset(frame.columns):
+        raise DataContractError(f"frame missing required columns: {sorted(required)}")
+    if frame[["benchmark_index", "date"]].isna().any().any():
+        raise DataContractError("divergence keys must be non-null")
+    if frame.duplicated(["benchmark_index", "date"]).any():
+        raise DataContractError("duplicate divergence keys: benchmark_index,date")
+    if frame["date"].map(_is_numeric_date).any() or pd.to_datetime(
+        frame["date"], errors="coerce"
+    ).isna().any():
+        raise DataContractError("divergence date must contain valid dates")
+    index_returns = _validate_numeric_series(frame["index_return_20d"], "index_return_20d")
+    breadth_changes = _validate_numeric_series(frame["breadth_change_5d"], "breadth_change_5d")
+
+    out = frame.sort_values(["benchmark_index", "date"]).copy()
+    out["index_return_20d"] = index_returns.loc[out.index].to_numpy()
+    out["breadth_change_5d"] = breadth_changes.loc[out.index].to_numpy()
+    out["index_return_20d_percentile"] = _grouped_percentile(
+        out, "index_return_20d", percentile_window
+    )
+    breadth_column = (
+        "breadth_change_20d" if "breadth_change_20d" in out.columns else "breadth_change_5d"
+    )
+    breadth_values = _validate_numeric_series(out[breadth_column], breadth_column)
+    out[breadth_column] = breadth_values.to_numpy()
+    out["breadth_change_percentile"] = _grouped_percentile(
+        out, breadth_column, percentile_window
+    )
     return out
 
 
@@ -74,6 +117,10 @@ def detect_divergence(
     """
     if not isinstance(index_new_high_60d, (bool, np.bool_)):
         raise DataContractError("index_new_high_60d must be boolean")
+    _validate_percentile(index_return_percentile, "index_return_percentile")
+    _validate_percentile(breadth_change_percentile, "breadth_change_percentile")
+    if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+        raise DataContractError("duration must be a positive integer")
     peak_gap = _finite_or_none(breadth_peak_gap)
     index_value = _finite_or_none(index_return_20d)
     breadth_5d_value = _finite_or_none(breadth_change_5d)
@@ -110,7 +157,7 @@ def detect_divergence(
         active=direction != "none",
         strength=strength,
         start_date=start_date,
-        duration=max(1, int(duration)),
+        duration=duration,
     )
 
 
@@ -126,8 +173,45 @@ def _finite_or_none(value: float | None) -> float | None:
     return result
 
 
+def _validate_percentile(value: float | None, label: str) -> None:
+    if value is None:
+        return
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise DataContractError(f"{label} must be a number in [0, 1]")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise DataContractError(f"{label} must be a number in [0, 1]") from exc
+    if not np.isfinite(numeric) or not 0.0 <= numeric <= 1.0:
+        raise DataContractError(f"{label} must be a number in [0, 1]")
+
+
+def _validate_numeric_series(series: pd.Series, label: str) -> pd.Series:
+    try:
+        numeric = pd.to_numeric(series, errors="raise")
+    except (TypeError, ValueError) as exc:
+        raise DataContractError(f"{label} must be numeric and finite") from exc
+    if numeric.isna().any() or not np.isfinite(numeric.to_numpy(dtype=float)).all():
+        raise DataContractError(f"{label} must be numeric and finite")
+    return numeric
+
+
+def _grouped_percentile(frame: pd.DataFrame, column: str, window: int) -> pd.Series:
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        raise DataContractError("percentile_window must be a positive integer")
+    result = pd.Series(np.nan, index=frame.index, dtype=float)
+    for _, group in frame.groupby("benchmark_index", sort=False):
+        result.loc[group.index] = trailing_percentile(group[column], window).to_numpy()
+    return result
+
+
 def _is_numeric_date(value: object) -> bool:
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
 
 
-__all__ = ["Divergence", "add_index_features", "detect_divergence"]
+__all__ = [
+    "Divergence",
+    "add_divergence_metrics",
+    "add_index_features",
+    "detect_divergence",
+]
