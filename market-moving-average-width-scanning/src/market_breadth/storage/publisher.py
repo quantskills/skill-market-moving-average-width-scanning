@@ -23,6 +23,7 @@ from market_breadth.storage.parquet import PRIMARY_KEYS, _normalized
 
 HISTORY_FILES = tuple(f"{name}.parquet" for name in PRIMARY_KEYS)
 LATEST_FILES = ("market_state.json", "report.md", "quality.json")
+PUBLICATION_TARGETS = ("latest", "history", "MANIFEST.json")
 
 
 def _sha256(path: Path) -> str:
@@ -58,6 +59,10 @@ def _write_history(frame: pd.DataFrame, table: str, path: Path, data_date: str) 
         raise DataContractError(f"{table} does not cover publication date {data_date}")
     path.parent.mkdir(parents=True, exist_ok=True)
     normalized.to_parquet(path, index=False)
+    reread = pd.read_parquet(path)
+    reread_normalized = _normalized(reread, table)
+    if reread_normalized.empty or pd.to_datetime(reread_normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
+        raise DataContractError(f"re-read {table} does not cover publication date {data_date}")
 
 
 def write_and_validate_stage(result: PipelineResult, stage: Path) -> None:
@@ -88,10 +93,23 @@ def backup_latest(latest: Path, backup: Path) -> None:
 
 
 def replace_latest_files(staged_latest: Path, latest: Path) -> None:
+    if latest.exists():
+        shutil.rmtree(latest)
     latest.mkdir(parents=True, exist_ok=True)
     for source in sorted(staged_latest.iterdir()):
         target = latest / source.name
         temporary = latest / f".{source.name}.publish"
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+
+
+def replace_history_files(staged_history: Path, history: Path) -> None:
+    if history.exists():
+        shutil.rmtree(history)
+    history.mkdir(parents=True, exist_ok=True)
+    for source in sorted(staged_history.iterdir()):
+        target = history / source.name
+        temporary = history / f".{source.name}.publish"
         shutil.copy2(source, temporary)
         os.replace(temporary, target)
 
@@ -104,7 +122,43 @@ def restore_latest(backup: Path, latest: Path) -> None:
     shutil.copytree(backup, latest)
 
 
-def write_manifest_last(source: Path, target: Path) -> None:
+def _snapshot_publication(root: Path, backup: Path) -> None:
+    if backup.exists():
+        shutil.rmtree(backup)
+    backup.mkdir(parents=True)
+    for name in PUBLICATION_TARGETS:
+        source = root / name
+        if source.is_dir():
+            shutil.copytree(source, backup / name)
+        elif source.is_file():
+            shutil.copy2(source, backup / name)
+
+
+def _restore_publication(root: Path, backup: Path) -> None:
+    for name in PUBLICATION_TARGETS:
+        target = root / name
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink(missing_ok=True)
+    if not backup.exists():
+        return
+    for source in backup.iterdir():
+        target = root / source.name
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+
+
+def write_manifest_last(
+    source: Path,
+    target: Path,
+    *,
+    source_revision: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> None:
     root = source.parent
     artifacts = [root / "latest" / name for name in LATEST_FILES]
     artifacts += [root / "history" / name for name in HISTORY_FILES]
@@ -115,6 +169,8 @@ def write_manifest_last(source: Path, target: Path) -> None:
         "data_date": payload["date"], "generated_at": payload["generated_at"],
         "data_version": payload["data_version"], "rule_version": payload["rule_version"],
         "price_mode": payload["price_mode"], "benchmark_symbols": payload["benchmark_symbols"],
+        "source_revision": source_revision or "source-v1",
+        "start_date": start_date or payload["date"], "end_date": end_date or payload["date"],
         "command": "market-breadth publish", "validation_status": "pass",
         "files": {str(path.relative_to(root)): _sha256(path) for path in artifacts},
     }
@@ -135,20 +191,21 @@ def publish_result(result: PipelineResult, production_root: Path) -> None:
     with lock_path.open("a+") as lock_handle:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
         stage = Path(tempfile.mkdtemp(prefix="breadth-publish-", dir=production_root.parent))
-        backup = production_root / ".latest.backup"
+        backup = Path(tempfile.mkdtemp(prefix="breadth-publication-backup-", dir=production_root.parent))
+        shutil.rmtree(backup)
         try:
+            _snapshot_publication(production_root, backup)
             write_and_validate_stage(result, stage)
-            backup_latest(production_root / "latest", backup)
             replace_latest_files(stage / "latest", production_root / "latest")
-            for source in sorted((stage / "history").iterdir()):
-                target = production_root / "history" / source.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_name(f".{target.name}.publish")
-                shutil.copy2(source, temporary)
-                os.replace(temporary, target)
-            write_manifest_last(stage / "MANIFEST.json", production_root / "MANIFEST.json")
+            replace_history_files(stage / "history", production_root / "history")
+            write_manifest_last(
+                stage / "MANIFEST.json", production_root / "MANIFEST.json",
+                source_revision=result.source_revision,
+                start_date=result.start_date,
+                end_date=result.end_date,
+            )
         except Exception as exc:
-            restore_latest(backup, production_root / "latest")
+            _restore_publication(production_root, backup)
             raise PublicationError(str(exc)) from exc
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -157,4 +214,4 @@ def publish_result(result: PipelineResult, production_root: Path) -> None:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
-__all__ = ["PublicationError", "publish_result", "write_and_validate_stage", "backup_latest", "replace_latest_files", "restore_latest", "write_manifest_last"]
+__all__ = ["PublicationError", "publish_result", "write_and_validate_stage", "backup_latest", "replace_latest_files", "replace_history_files", "restore_latest", "write_manifest_last"]

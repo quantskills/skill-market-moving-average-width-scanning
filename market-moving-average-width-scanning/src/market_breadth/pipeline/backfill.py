@@ -82,7 +82,7 @@ def slice_result_dates(result: PipelineResult, dates: set[str]) -> PipelineResul
         sliced(result.index_comparison), sliced(result.pairwise_spreads),
         {date: result.daily_payloads[date] for date in sorted(dates) if date in result.daily_payloads},
         sliced(result.quality),
-        result.revision_reason,
+        result.revision_reason, result.source_revision, result.start_date, result.end_date,
     )
 
 
@@ -105,6 +105,9 @@ def result_to_cache_payload(result: PipelineResult) -> dict[str, object]:
         "quality": _frame_payload(result.quality),
         "daily_payloads": result.daily_payloads,
         "revision_reason": result.revision_reason,
+        "source_revision": result.source_revision,
+        "start_date": result.start_date,
+        "end_date": result.end_date,
     }
 
 
@@ -119,6 +122,8 @@ def result_from_cache_payload(payload: dict[str, object]) -> PipelineResult:
         dict(payload["daily_payloads"]),
         _frame_from_payload(str(payload["quality"])),
         payload.get("revision_reason"),
+        str(payload.get("source_revision", "source-v1")),
+        payload.get("start_date"), payload.get("end_date"),
     )
 
 
@@ -196,6 +201,9 @@ def merge_results(history: PipelineResult, update: PipelineResult) -> PipelineRe
         payloads,
         merged(history.quality, update.quality),
         update.revision_reason or history.revision_reason,
+        update.source_revision,
+        history.start_date if history.start_date and update.start_date else update.start_date or history.start_date,
+        update.end_date or history.end_date,
     )
 
 

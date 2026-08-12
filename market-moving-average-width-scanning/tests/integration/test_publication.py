@@ -7,6 +7,7 @@ import pytest
 
 from market_breadth.errors import PublicationError
 from market_breadth.pipeline.common import PipelineResult
+import market_breadth.storage.publisher as publisher
 from market_breadth.storage.publisher import publish_result
 
 
@@ -15,21 +16,38 @@ def _result(marker: str = "new", *, duplicate: bool = False) -> PipelineResult:
     membership = pd.DataFrame({"date": [date], "universe": ["all_a"], "symbol": [marker]})
     breadth = pd.DataFrame({"date": [date], "universe": ["all_a"], "ma_window": [20], "breadth": [0.5]})
     derived = pd.DataFrame({"date": [date], "universe": ["all_a"], "ma_window": [20], "value": [0.5]})
-    states = pd.DataFrame({"date": [date], "universe": ["all_a"], "rule_version": ["rules-v1"], "state": ["unknown"]})
-    comparison = pd.DataFrame({"date": [date], "benchmark_index": ["hs300"], "status": ["aligned"]})
+    universes = ("all_a", "hs300", "zz500", "chinext", "star50")
+    states = pd.DataFrame({
+        "date": [date] * 5, "universe": list(universes),
+        "rule_version": ["rules-v1"] * 5, "state": ["unknown"] * 5,
+    })
+    comparison = pd.DataFrame({
+        "date": [date] * 5, "benchmark_index": [f"IDX{i}" for i in range(5)],
+        "status": ["aligned"] * 5,
+    })
     spreads = pd.DataFrame({"date": [date], "left_index": ["hs300"], "right_index": ["zz500"], "value": [0.0]})
     if duplicate:
         states = pd.concat([states, states], ignore_index=True)
     payload = {
         "date": "2026-08-11", "data_version": "data-v1", "rule_version": "rules-v1",
         "price_mode": "unadjusted", "generated_at": "2026-08-11T08:00:00+00:00",
-        "benchmark_symbols": ["000300.SH", "000905.SH"], "universes": {
-            "all_a": {"date": "2026-08-11", "state": "unknown"}
+        "benchmark_symbols": [f"IDX{i}" for i in range(5)],
+        "universes": {
+            universe: {"date": "2026-08-11", "state": "unknown"}
+            for universe in universes
         },
-        "index_comparison": [], "pairwise_spreads": [], "cross_universe_state": {},
+        "index_comparison": [
+            {"date": "2026-08-11", "benchmark_index": f"IDX{i}", "status": "aligned"}
+            for i in range(5)
+        ],
+        "pairwise_spreads": [], "cross_universe_state": {},
         "data_quality": {"date": "2026-08-11", "status": "pass"},
     }
-    return PipelineResult(membership, breadth, derived, states, comparison, spreads, {"2026-08-11": payload}, pd.DataFrame())
+    return PipelineResult(
+        membership, breadth, derived, states, comparison, spreads,
+        {"2026-08-11": payload}, pd.DataFrame(),
+        source_revision="source-v7", start_date="2026-08-01", end_date="2026-08-11",
+    )
 
 
 def test_failed_validation_preserves_previous_latest(tmp_path) -> None:
@@ -43,3 +61,71 @@ def test_failed_validation_preserves_previous_latest(tmp_path) -> None:
         publish_result(_result("new", duplicate=True), tmp_path)
 
     assert json.loads((tmp_path / "latest/market_state.json").read_text())["marker"] == "old"
+
+
+def test_manifest_contains_range_revision_and_matching_checksums(tmp_path) -> None:
+    publish_result(_result(), tmp_path)
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
+
+    assert manifest["source_revision"] == "source-v7"
+    assert manifest["start_date"] == "2026-08-01"
+    assert manifest["end_date"] == "2026-08-11"
+    assert set(manifest["files"]) == {
+        "latest/market_state.json", "latest/report.md", "latest/quality.json",
+        "history/universe_membership.parquet", "history/breadth.parquet",
+        "history/derived_indicators.parquet", "history/market_states.parquet",
+        "history/index_comparison.parquet", "history/pairwise_spreads.parquet",
+    }
+    for relative, checksum in manifest["files"].items():
+        assert checksum == publisher._sha256(tmp_path / relative)
+
+
+def test_failure_after_history_replacement_restores_all_publication_targets(tmp_path, monkeypatch) -> None:
+    publish_result(_result("old"), tmp_path)
+    before = {
+        relative: (tmp_path / relative).read_bytes()
+        for relative in ("MANIFEST.json", "latest/market_state.json", "history/breadth.parquet")
+    }
+    monkeypatch.setattr(publisher, "write_manifest_last", lambda *_args: (_ for _ in ()).throw(RuntimeError("manifest failed")))
+
+    with pytest.raises(PublicationError):
+        publish_result(_result("new"), tmp_path)
+
+    assert {relative: (tmp_path / relative).read_bytes() for relative in before} == before
+
+
+def test_first_publication_failure_removes_latest_history_and_manifest(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(publisher, "write_manifest_last", lambda *_args: (_ for _ in ()).throw(RuntimeError("manifest failed")))
+
+    with pytest.raises(PublicationError):
+        publish_result(_result(), tmp_path)
+
+    assert not (tmp_path / "latest").exists()
+    assert not (tmp_path / "history").exists()
+    assert not (tmp_path / "MANIFEST.json").exists()
+
+
+def test_publish_rejects_parquet_that_fails_canonical_reread(tmp_path, monkeypatch) -> None:
+    real_read = publisher.pd.read_parquet
+
+    def duplicate_rows(path, *args, **kwargs):
+        frame = real_read(path, *args, **kwargs)
+        return pd.concat([frame, frame], ignore_index=True)
+
+    monkeypatch.setattr(publisher.pd, "read_parquet", duplicate_rows)
+    with pytest.raises(PublicationError, match="duplicate primary key"):
+        publish_result(_result(), tmp_path)
+
+
+def test_publish_acquires_exclusive_lock_for_full_operation(tmp_path, monkeypatch) -> None:
+    operations = []
+    real_flock = publisher.fcntl.flock
+
+    def record_flock(handle, operation):
+        operations.append(operation)
+        return real_flock(handle, operation)
+
+    monkeypatch.setattr(publisher.fcntl, "flock", record_flock)
+    publish_result(_result(), tmp_path)
+
+    assert operations == [publisher.fcntl.LOCK_EX, publisher.fcntl.LOCK_UN]

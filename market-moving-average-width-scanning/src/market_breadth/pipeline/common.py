@@ -43,6 +43,9 @@ class PipelineResult:
     daily_payloads: dict[str, dict[str, object]]
     quality: pd.DataFrame
     revision_reason: str | None = None
+    source_revision: str = "source-v1"
+    start_date: str | None = None
+    end_date: str | None = None
 
 
 def _dates(inputs: NormalizedInputs) -> list[str]:
@@ -191,8 +194,12 @@ def assemble_pipeline_result(
             date, settings, [], universes, comparisons, spreads_payload,
             {"date": date, "status": "pass"}, {"date": date, "status": "pass"},
         )
+    dates = pd.to_datetime(breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d")
     return PipelineResult(
-        membership, breadth, derived, states, comparison, spreads, payloads, quality
+        membership, breadth, derived, states, comparison, spreads, payloads, quality,
+        source_revision=settings.source_revision,
+        start_date=dates.min() if not dates.empty else None,
+        end_date=dates.max() if not dates.empty else None,
     )
 
 

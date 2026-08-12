@@ -6,6 +6,8 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from market_breadth.errors import DataContractError
+
 
 STATE_PHRASES = {
     "oversold_ice": "宽度处于历史极低区域",
@@ -16,6 +18,17 @@ STATE_PHRASES = {
     "state_uncertain": "指标之间存在冲突",
     "unknown": "数据质量不足，无法分类",
 }
+STRUCTURE_PHRASES = {
+    "broad_synchronous_expansion": "市场宽度同步扩散",
+    "large_cap_index_narrow_leadership": "大盘指数领涨但内部宽度偏窄",
+    "mid_cap_leadership": "中盘宽度与修复速度领先",
+    "growth_led_repair": "成长板块修复领先",
+    "growth_internal_divergence": "成长板块内部出现分化",
+    "synchronous_contraction": "各指数同步收缩",
+    "structural_conflict": "指数结构存在冲突",
+    "aligned": "指数表现与参与度一致",
+}
+UNIVERSE_KEYS = frozenset(("all_a", "hs300", "zz500", "chinext", "star50"))
 
 _SECTIONS = ("summary", "universes", "indices", "differences", "divergences", "evidence", "quality")
 
@@ -34,7 +47,26 @@ def _fact(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _render_collection(title: str, collection: object, *, state: bool = False) -> list[str]:
+def _require_complete_universes(value: object) -> Mapping[str, object]:
+    if not isinstance(value, Mapping) or set(value) != UNIVERSE_KEYS:
+        raise DataContractError("report requires exactly the five configured universes")
+    if any(not isinstance(record, Mapping) for record in value.values()):
+        raise DataContractError("each universe must contain a state record")
+    return value
+
+
+def _require_complete_indices(value: object) -> list[Mapping[str, object]]:
+    records = _records(value)
+    labels = [record.get("benchmark_index", record.get("universe", record.get("label"))) for record in records]
+    if len(records) != 5 or any(not isinstance(label, str) or not label for label in labels) or len(set(labels)) != 5:
+        raise DataContractError("report requires five unique benchmark-index records")
+    return records
+
+
+def _render_collection(
+    title: str, collection: object, *, state: bool = False,
+    phrases: Mapping[str, str] | None = None,
+) -> list[str]:
     lines = [f"## {title}"]
     records = _records(collection)
     if not records:
@@ -43,7 +75,7 @@ def _render_collection(title: str, collection: object, *, state: bool = False) -
         label = record.get("universe", record.get("label", record.get("benchmark_index", "")))
         if state:
             current = str(record.get("state", record.get("confirmed_state", "unknown")))
-            phrase = STATE_PHRASES.get(current, STATE_PHRASES["unknown"])
+            phrase = (phrases or STATE_PHRASES).get(current, STATE_PHRASES["unknown"])
             lines.append(f"- {label}：{phrase}（状态：{current}）")
         else:
             facts = {key: value for key, value in record.items() if key != "label"}
@@ -53,20 +85,36 @@ def _render_collection(title: str, collection: object, *, state: bool = False) -
 
 
 def render_universe_sections(universes: object, phrases: Mapping[str, str] | None = None) -> list[str]:
-    del phrases  # Kept as an explicit API parameter for callers with custom phrase tables.
-    return _render_collection("五个投资范围", universes, state=True)
+    return _render_collection("五个投资范围", universes, state=True, phrases=phrases)
 
 
-def render_index_comparison(comparison: object) -> list[str]:
-    return _render_collection("五个指数比较", comparison)
+def render_index_comparison(
+    comparison: object, phrases: Mapping[str, str] | None = None,
+) -> list[str]:
+    records = _require_complete_indices(comparison)
+    lines = ["## 五个指数比较"]
+    for record in records:
+        label = record.get("benchmark_index", record.get("universe", record.get("label", "")))
+        status = str(record.get("status", "unknown"))
+        phrase = (phrases or STRUCTURE_PHRASES).get(status, STRUCTURE_PHRASES.get("unknown", status))
+        lines.append(f"- {label}：{phrase}（结构：{status}）")
+    lines.append("")
+    return lines
 
 
-def render_markdown(payload: Mapping[str, object]) -> str:
+def render_markdown(
+    payload: Mapping[str, object],
+    *,
+    phrases: Mapping[str, str] | None = None,
+    structure_phrases: Mapping[str, str] | None = None,
+) -> str:
     """Render only payload facts plus fixed section labels and disclaimer."""
+    universes = _require_complete_universes(payload.get("universes"))
+    _require_complete_indices(payload.get("index_comparison"))
     lines = ["# 市场均线宽度报告", "", f"数据日期：{payload['date']}", ""]
     lines.extend(_render_collection("摘要", payload.get("cross_universe_state", {})))
-    lines.extend(render_universe_sections(payload.get("universes", {}), STATE_PHRASES))
-    lines.extend(render_index_comparison(payload.get("index_comparison", [])))
+    lines.extend(render_universe_sections(universes, phrases or STATE_PHRASES))
+    lines.extend(render_index_comparison(payload.get("index_comparison", []), structure_phrases or STRUCTURE_PHRASES))
     lines.extend(_render_collection("两两差异", payload.get("pairwise_spreads", [])))
     lines.extend(_render_collection("分化", payload.get("divergences", payload.get("cross_universe_state", {}))))
     lines.extend(_render_collection("证据", [e for record in _records(payload.get("universes", {})) for e in _records(record.get("evidence", []))]))
@@ -75,4 +123,4 @@ def render_markdown(payload: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["STATE_PHRASES", "render_markdown", "render_universe_sections", "render_index_comparison"]
+__all__ = ["STATE_PHRASES", "STRUCTURE_PHRASES", "render_markdown", "render_universe_sections", "render_index_comparison"]
