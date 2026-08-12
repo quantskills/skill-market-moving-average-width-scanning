@@ -34,5 +34,5 @@ licensed provider response, raw market data, credential, or production result.
 
 ## Manual agreement
 
-- Sample: `offline-synthetic-manual-sample.csv`
+- Sample: `market-moving-average-width-scanning-production/validation/manual_sample.csv`
 - Agreement: **100.00%** (PASS; exact-row agreement)

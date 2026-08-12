@@ -79,3 +79,13 @@ def test_committed_validation_evidence_is_explicitly_synthetic_or_offline(repo_r
     assert "offline" in text.lower()
     assert "PandaData" not in text
     assert "/private/" not in text and "/tmp/" not in text
+
+
+def test_validation_report_traces_committed_manual_sample(repo_root: Path) -> None:
+    validation = repo_root / "market-moving-average-width-scanning-production/validation"
+    report = (validation / "ANALYSIS_REPORT.md").read_text(encoding="utf-8")
+    sample = validation / "manual_sample.csv"
+
+    assert sample.is_file()
+    assert "- Sample: `market-moving-average-width-scanning-production/validation/manual_sample.csv`" in report
+    assert "offline-synthetic-manual-sample.csv" not in report

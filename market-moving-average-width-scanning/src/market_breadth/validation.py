@@ -333,7 +333,7 @@ def validate_manual_sample(path: Path) -> float:
         raise ValidationError(f"manual agreement {agreement:.2%} is below 95%")
     _write_acceptance_report(
         "## Manual agreement\n\n"
-        "- Sample: `offline-synthetic-manual-sample.csv`\n"
+        "- Sample: `market-moving-average-width-scanning-production/validation/manual_sample.csv`\n"
         f"- Agreement: **{agreement:.2%}** (PASS; exact-row agreement)"
     )
     return agreement
