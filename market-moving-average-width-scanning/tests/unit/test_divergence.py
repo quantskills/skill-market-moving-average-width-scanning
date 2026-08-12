@@ -119,7 +119,73 @@ def test_strength_requires_both_percentiles() -> None:
         breadth_change_percentile=0.01,
     )
     assert one.strength == 0.0
-    assert both.strength == pytest.approx(0.98)
+    assert both.strength == pytest.approx(0.49)
+
+
+def test_nan_20d_breadth_change_falls_back_to_valid_5d_change() -> None:
+    row = detect_divergence(
+        index_return_20d=-0.04,
+        breadth_change_5d=0.08,
+        breadth_change_20d=np.nan,
+    )
+    assert row.direction == "index_down_breadth_up"
+
+
+def test_index_features_normalize_dates_before_chronological_sort() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a", "a", "a"],
+            "date": ["2026-01-10", "2026-01-02", "2026-01-01"],
+            "close": [12.0, 11.0, 10.0],
+        }
+    )
+
+    got = add_index_features(frame)
+
+    assert got["date"].tolist() == [
+        pd.Timestamp("2026-01-01"),
+        pd.Timestamp("2026-01-02"),
+        pd.Timestamp("2026-01-10"),
+    ]
+    assert got["close"].tolist() == [10.0, 11.0, 12.0]
+    assert got.iloc[1]["return_1d"] == pytest.approx(0.1)
+
+
+def test_divergence_metrics_normalize_dates_before_chronological_percentiles() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a", "a", "a"],
+            "date": ["2026-01-10", "2026-01-02", "2026-01-01"],
+            "index_return_20d": [0.3, 0.2, 0.1],
+            "breadth_change_5d": [-0.3, -0.2, -0.1],
+        }
+    )
+
+    got = add_divergence_metrics(frame, percentile_window=1)
+
+    assert got["date"].tolist() == [
+        pd.Timestamp("2026-01-01"),
+        pd.Timestamp("2026-01-02"),
+        pd.Timestamp("2026-01-10"),
+    ]
+    assert got["index_return_20d"].tolist() == [0.1, 0.2, 0.3]
+    assert got.iloc[2]["index_return_20d_percentile"] == pytest.approx(1.0)
+
+
+def test_divergence_metrics_fall_back_per_row_when_20d_change_is_nan() -> None:
+    frame = pd.DataFrame(
+        {
+            "benchmark_index": ["a", "a", "a"],
+            "date": pd.date_range("2026-01-01", periods=3),
+            "index_return_20d": [0.1, 0.2, 0.3],
+            "breadth_change_5d": [-0.3, -0.2, -0.1],
+            "breadth_change_20d": [np.nan, -0.2, -0.1],
+        }
+    )
+
+    got = add_divergence_metrics(frame, percentile_window=1)
+
+    assert got.iloc[0]["breadth_change_20d"] == pytest.approx(-0.3)
 
 
 @pytest.mark.parametrize("value", [True, False, -0.01, 1.01, np.nan, "0.5"])
@@ -160,7 +226,7 @@ def test_divergence_metrics_compute_prior_only_percentiles_end_to_end() -> None:
         index_return_percentile=got.iloc[2]["index_return_20d_percentile"],
         breadth_change_percentile=got.iloc[2]["breadth_change_percentile"],
     )
-    assert row.strength == pytest.approx(1.0)
+    assert row.strength == pytest.approx(0.5)
 
 
 def test_index_features_compose_directly_with_divergence_metrics() -> None:

@@ -29,13 +29,14 @@ def add_index_features(frame: pd.DataFrame) -> pd.DataFrame:
         raise DataContractError(f"frame missing required columns: {sorted(required)}")
     if frame[["benchmark_index", "date"]].isna().any().any():
         raise DataContractError("index feature keys must be non-null")
-    if frame.duplicated(["benchmark_index", "date"]).any():
-        raise DataContractError("duplicate index feature keys: benchmark_index,date")
     if frame["date"].map(_is_numeric_date).any():
         raise DataContractError("index feature date must contain valid dates")
     parsed_dates = pd.to_datetime(frame["date"], errors="coerce")
     if parsed_dates.isna().any():
         raise DataContractError("index feature date must contain valid dates")
+    normalized = frame.assign(date=parsed_dates)
+    if normalized.duplicated(["benchmark_index", "date"]).any():
+        raise DataContractError("duplicate index feature keys: benchmark_index,date")
     if frame["close"].map(lambda value: isinstance(value, (bool, np.bool_))).any():
         raise DataContractError("close must be a positive finite number")
     try:
@@ -49,7 +50,7 @@ def add_index_features(frame: pd.DataFrame) -> pd.DataFrame:
     ):
         raise DataContractError("close must be a positive finite number")
 
-    out = frame.sort_values(["benchmark_index", "date"]).copy()
+    out = normalized.sort_values(["benchmark_index", "date"]).copy()
     out["close"] = pd.to_numeric(out["close"], errors="raise")
     grouped = out.groupby("benchmark_index", sort=False)["close"]
     for window in (1, 5, 20, 60):
@@ -80,17 +81,19 @@ def add_divergence_metrics(
         raise DataContractError(f"frame missing required columns: {sorted(required)}")
     if frame[["benchmark_index", "date"]].isna().any().any():
         raise DataContractError("divergence keys must be non-null")
-    if frame.duplicated(["benchmark_index", "date"]).any():
-        raise DataContractError("duplicate divergence keys: benchmark_index,date")
-    if frame["date"].map(_is_numeric_date).any() or pd.to_datetime(
-        frame["date"], errors="coerce"
-    ).isna().any():
+    if frame["date"].map(_is_numeric_date).any():
         raise DataContractError("divergence date must contain valid dates")
+    parsed_dates = pd.to_datetime(frame["date"], errors="coerce")
+    if parsed_dates.isna().any():
+        raise DataContractError("divergence date must contain valid dates")
+    normalized = frame.assign(date=parsed_dates)
+    if normalized.duplicated(["benchmark_index", "date"]).any():
+        raise DataContractError("duplicate divergence keys: benchmark_index,date")
     index_column = "index_return_20d" if "index_return_20d" in frame.columns else "return_20d"
     index_returns = _validate_numeric_series(frame[index_column], index_column)
     breadth_changes = _validate_numeric_series(frame["breadth_change_5d"], "breadth_change_5d")
 
-    out = frame.sort_values(["benchmark_index", "date"]).copy()
+    out = normalized.sort_values(["benchmark_index", "date"]).copy()
     out["index_return_20d"] = index_returns.loc[out.index].to_numpy()
     out["breadth_change_5d"] = breadth_changes.loc[out.index].to_numpy()
     out["index_return_20d_percentile"] = _grouped_percentile(
@@ -100,6 +103,8 @@ def add_divergence_metrics(
         "breadth_change_20d" if "breadth_change_20d" in out.columns else "breadth_change_5d"
     )
     breadth_values = _validate_numeric_series(out[breadth_column], breadth_column)
+    if breadth_column == "breadth_change_20d":
+        breadth_values = breadth_values.fillna(out["breadth_change_5d"])
     out[breadth_column] = breadth_values.to_numpy()
     out["breadth_change_percentile"] = _grouped_percentile(
         out, breadth_column, percentile_window
@@ -134,9 +139,7 @@ def detect_divergence(
     peak_gap = _finite_or_none(breadth_peak_gap)
     index_value = _finite_or_none(index_return_20d)
     breadth_5d_value = _finite_or_none(breadth_change_5d)
-    breadth_value = _finite_or_none(
-        breadth_change_20d if breadth_change_20d is not None else breadth_change_5d
-    )
+    breadth_value = _coalesce_finite(breadth_change_20d, breadth_change_5d)
     if index_new_high_60d and peak_gap is not None and peak_gap < 0 and index_value is not None and index_value >= 0:
         direction = "index_up_breadth_down"
     elif (
@@ -158,7 +161,13 @@ def detect_divergence(
     index_percentile = _finite_or_none(index_return_percentile)
     breadth_percentile = _finite_or_none(breadth_change_percentile)
     strength = (
-        float(np.clip(abs(index_percentile - 0.5) + abs(breadth_percentile - 0.5), 0.0, 1.0))
+        float(
+            np.clip(
+                (abs(index_percentile - 0.5) + abs(breadth_percentile - 0.5)) / 2.0,
+                0.0,
+                1.0,
+            )
+        )
         if index_percentile is not None and breadth_percentile is not None
         else 0.0
     )
@@ -181,6 +190,25 @@ def _finite_or_none(value: float | None) -> float | None:
     if not np.isfinite(result):
         raise DataContractError("divergence inputs must be finite")
     return result
+
+
+def _coalesce_finite(primary: float | None, fallback: float | None) -> float | None:
+    if primary is not None:
+        try:
+            primary_numeric = float(primary)
+        except (TypeError, ValueError) as exc:
+            raise DataContractError("divergence inputs must be numeric") from exc
+        if not np.isnan(primary_numeric):
+            return _finite_or_none(primary_numeric)
+    if fallback is None:
+        return None
+    try:
+        fallback_numeric = float(fallback)
+    except (TypeError, ValueError) as exc:
+        raise DataContractError("divergence inputs must be numeric") from exc
+    if np.isnan(fallback_numeric):
+        return None
+    return _finite_or_none(fallback_numeric)
 
 
 def _validate_percentile(value: float | None, label: str) -> None:
