@@ -63,7 +63,9 @@ def _latest_payload(result: PipelineResult) -> dict[str, object]:
 
 def _write_history(frame: pd.DataFrame, table: str, path: Path, data_date: str) -> None:
     normalized = _normalized(frame.copy(), table)
-    if normalized.empty or pd.to_datetime(normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
+    if normalized.empty and table != "pairwise_spreads":
+        raise DataContractError(f"{table} does not cover publication date {data_date}")
+    if not normalized.empty and pd.to_datetime(normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
         raise DataContractError(f"{table} does not cover publication date {data_date}")
     path.parent.mkdir(parents=True, exist_ok=True)
     expected_schema = _schema_fingerprint(normalized)
@@ -72,7 +74,10 @@ def _write_history(frame: pd.DataFrame, table: str, path: Path, data_date: str) 
     if _schema_fingerprint(reread) != expected_schema:
         raise DataContractError(f"{table} re-read violates canonical schema")
     reread_normalized = _normalized(reread, table)
-    if reread_normalized.empty or pd.to_datetime(reread_normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
+    if (reread_normalized.empty and table != "pairwise_spreads") or (
+        not reread_normalized.empty
+        and pd.to_datetime(reread_normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date
+    ):
         raise DataContractError(f"re-read {table} does not cover publication date {data_date}")
 
 
@@ -90,7 +95,7 @@ def write_and_validate_stage(result: PipelineResult, stage: Path) -> None:
     date = str(payload["date"])
     latest = stage / "latest"
     write_daily_payload(payload, json.loads(SCHEMA_PATH.read_text(encoding="utf-8")), latest / "market_state.json")
-    (latest / "report.md").write_text(render_markdown(payload), encoding="utf-8")
+    (latest / "report.md").write_text(render_markdown(payload, allow_partial=True), encoding="utf-8")
     _write_json(payload["data_quality"], latest / "quality.json")
     frames = {
         "universe_membership": result.universe_membership,

@@ -108,9 +108,11 @@ def render_universe_sections(universes: object, phrases: Mapping[str, str] | Non
 
 def render_index_comparison(
     comparison: object, phrases: Mapping[str, str] | None = None,
-    *, benchmark_symbols: object = None, benchmark_names: object = None,
+    *, benchmark_symbols: object = None, benchmark_names: object = None, allow_partial: bool = False,
 ) -> list[str]:
-    records = _require_complete_indices(comparison, benchmark_symbols, benchmark_names)
+    records = _records(comparison) if allow_partial else _require_complete_indices(comparison, benchmark_symbols, benchmark_names)
+    if not records:
+        raise DataContractError("report requires at least one benchmark-index record")
     lines = ["## 五个指数比较"]
     for record in records:
         label = record.get("benchmark_index", record.get("universe", record.get("label", "")))
@@ -127,13 +129,17 @@ def render_markdown(
     phrases: Mapping[str, str] | None = None,
     structure_phrases: Mapping[str, str] | None = None,
     benchmark_names: object = None,
+    allow_partial: bool = False,
 ) -> str:
     """Render only payload facts plus fixed section labels and disclaimer."""
-    universes = _require_complete_universes(payload.get("universes"))
-    _require_complete_indices(
-        payload.get("index_comparison"), payload.get("benchmark_symbols"),
-        benchmark_names if benchmark_names is not None else payload.get("benchmark_names"),
-    )
+    universes = payload.get("universes") if allow_partial else _require_complete_universes(payload.get("universes"))
+    if not isinstance(universes, Mapping) or not universes:
+        raise DataContractError("report requires at least one universe")
+    if not allow_partial:
+        _require_complete_indices(
+            payload.get("index_comparison"), payload.get("benchmark_symbols"),
+            benchmark_names if benchmark_names is not None else payload.get("benchmark_names"),
+        )
     lines = ["# 市场均线宽度报告", "", f"数据日期：{payload['date']}", ""]
     lines.extend(_render_collection("摘要", payload.get("cross_universe_state", {})))
     lines.extend(render_universe_sections(universes, phrases or STATE_PHRASES))
@@ -141,6 +147,7 @@ def render_markdown(
         payload.get("index_comparison", []), structure_phrases or STRUCTURE_PHRASES,
         benchmark_symbols=payload.get("benchmark_symbols"),
         benchmark_names=benchmark_names if benchmark_names is not None else payload.get("benchmark_names"),
+        allow_partial=allow_partial,
     ))
     lines.extend(_render_collection("两两差异", payload.get("pairwise_spreads", [])))
     lines.extend(_render_collection("分化", payload.get("divergences", payload.get("cross_universe_state", {}))))
