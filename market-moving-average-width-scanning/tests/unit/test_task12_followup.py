@@ -109,6 +109,19 @@ def test_cache_identity_includes_revisions_and_date_range(tmp_path) -> None:
     assert read_cache(tmp_path, "pipeline_result", params, "data-v1", **{**base, "source_revision": "source-v2"}) is None
 
 
+def test_cache_legacy_aliases_round_trip_through_canonical_envelope(tmp_path) -> None:
+    params = {"kind": "historical"}
+    aliases = {
+        "rule_version": "rules-v1", "data_version": "data-v1",
+        "source_revision": "source-v1", "start_date": "2026-01-01",
+        "end_date": "2026-01-02",
+    }
+
+    write_cache(tmp_path, "pipeline_result", params, "data-v1", {"rows": [1]}, **aliases)
+
+    assert read_cache(tmp_path, "pipeline_result", params, "data-v1", **aliases) == {"rows": [1]}
+
+
 def test_trading_date_offset_requires_warmup_history() -> None:
     calendar = pd.DataFrame({"date": ["2026-01-02", "2026-01-05"]})
     with pytest.raises(InsufficientCoverageError):

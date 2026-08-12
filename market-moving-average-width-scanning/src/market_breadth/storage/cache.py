@@ -134,12 +134,14 @@ def write_cache(
     end_date: str | None = None,
 ) -> Path:
     """Atomically write one versioned endpoint response to the offline cache."""
+    rule_revision = rule_revision or rule_version
+    data_revision = data_revision or data_version or data_contract_version
+    date_start = date_start or start_date
+    date_end = date_end or end_date
     key = cache_key(
         endpoint, params, data_contract_version, schema_version,
         rule_revision=rule_revision, data_revision=data_revision,
         source_revision=source_revision, date_start=date_start, date_end=date_end,
-        rule_version=rule_version, data_version=data_version,
-        start_date=start_date, end_date=end_date,
     )
     path = _cache_path(root, key)
     envelope = {
@@ -149,7 +151,7 @@ def write_cache(
         "data_contract_version": data_contract_version,
         "schema_version": schema_version,
         "rule_revision": rule_revision,
-        "data_revision": data_revision or data_contract_version,
+        "data_revision": data_revision,
         "source_revision": source_revision,
         "date_start": date_start,
         "date_end": date_end,
@@ -186,12 +188,14 @@ def read_cache(
     end_date: str | None = None,
 ) -> Any | None:
     """Return a cache payload only when its complete contract envelope matches."""
+    rule_revision = rule_revision or rule_version
+    data_revision = data_revision or data_version or data_contract_version
+    date_start = date_start or start_date
+    date_end = date_end or end_date
     key = cache_key(
         endpoint, params, data_contract_version, schema_version,
         rule_revision=rule_revision, data_revision=data_revision,
         source_revision=source_revision, date_start=date_start, date_end=date_end,
-        rule_version=rule_version, data_version=data_version,
-        start_date=start_date, end_date=end_date,
     )
     path = _cache_path(root, key)
     if not path.exists():
