@@ -23,6 +23,14 @@ def test_default_date_is_last_completed_calendar_day() -> None:
     assert cli.resolve_completed_trading_date(gateway, today=date(2026, 8, 13)) == "2026-08-11"
 
 
+def test_default_date_skips_prior_holiday_marked_non_trading() -> None:
+    gateway = CalendarGateway(pd.DataFrame({
+        "date": ["2026-08-10", "2026-08-11", "2026-08-12"],
+        "is_trading_day": [1, 0, 1],
+    }))
+    assert cli.resolve_completed_trading_date(gateway, today=date(2026, 8, 12)) == "2026-08-10"
+
+
 def test_default_date_is_offline_safe_with_injected_calendar() -> None:
     gateway = CalendarGateway(pd.DataFrame({"date": ["2026-08-11"]}))
     assert cli.resolve_completed_trading_date(gateway, today=date(2026, 8, 12)) == "2026-08-11"

@@ -135,7 +135,11 @@ def resolve_completed_trading_date(gateway, *, today: date_type | None = None) -
     dates = pd.to_datetime(calendar["date"], errors="coerce")
     if dates.isna().any():
         raise ValueError("gateway calendar contains invalid dates")
-    completed = sorted({value.strftime("%Y-%m-%d") for value in dates if value.date() < current})
+    if "is_trading_day" in calendar:
+        trading = pd.to_numeric(calendar["is_trading_day"], errors="coerce").eq(1)
+    else:
+        trading = pd.Series(True, index=calendar.index)
+    completed = sorted(set(dates.loc[trading & dates.dt.date.lt(current)].dt.strftime("%Y-%m-%d")))
     if not completed:
         raise ValueError("gateway calendar contains no completed trading day")
     return completed[-1]
