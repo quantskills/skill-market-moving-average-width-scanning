@@ -140,3 +140,16 @@ def test_classification_is_invariant_to_appending_future_rows() -> None:
     )
 
     assert prefix.iloc[:2].reset_index(drop=True).to_dict("records") == appended.iloc[:2].reset_index(drop=True).to_dict("records")
+
+
+def test_confirmation_is_independent_for_interleaved_universes() -> None:
+    rows = [
+        {**_row("2026-08-12"), "universe": "all_a"},
+        {**_row("2026-08-12"), "universe": "hs300"},
+        {**_row("2026-08-13"), "universe": "all_a"},
+        {**_row("2026-08-13"), "universe": "hs300"},
+    ]
+
+    got = classify_state(pd.DataFrame(rows), settings())
+
+    assert got["confirmed_state"].tolist() == ["state_uncertain", "state_uncertain", "bottom_repair", "bottom_repair"]

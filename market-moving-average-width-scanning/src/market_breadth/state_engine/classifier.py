@@ -37,9 +37,26 @@ def candidate_states(row: Mapping[str, float], settings: Settings) -> list[str]:
     return matched
 
 
-def _confirm_candidates(candidates: pd.Series, days: int) -> pd.Series:
-    same_run = candidates.groupby(candidates.ne(candidates.shift()).cumsum()).cumcount() + 1
-    return candidates.where(same_run.ge(days), "state_uncertain")
+def _confirm_candidates(
+    candidates: pd.Series, frame: pd.DataFrame, days: int
+) -> pd.Series:
+    """Confirm consecutive candidates independently within each scope."""
+    scope = [
+        column
+        for column in ("universe", "rule_version", "data_version")
+        if column in frame.columns
+    ]
+    if not scope:
+        scope_groups = [(None, frame.index)]
+    else:
+        scope_groups = frame.groupby(scope, sort=False, dropna=False).groups.items()
+
+    confirmed = pd.Series("state_uncertain", index=frame.index, dtype=object)
+    for _, indices in scope_groups:
+        scoped = candidates.loc[indices]
+        same_run = scoped.groupby(scoped.ne(scoped.shift()).cumsum()).cumcount() + 1
+        confirmed.loc[indices] = scoped.where(same_run.ge(days), "state_uncertain")
+    return confirmed
 
 
 def _quality_state(coverage: float, block: float, warn: float) -> str:
@@ -70,10 +87,15 @@ def _normalise_dates(frame: pd.DataFrame) -> pd.DataFrame:
         raise DataContractError("state date must contain valid dates")
     out = frame.copy()
     out["date"] = parsed.dt.strftime("%Y-%m-%d")
-    keys = ["date", "universe"] if "universe" in out.columns else ["date"]
+    scope = [
+        column
+        for column in ("universe", "rule_version", "data_version")
+        if column in out.columns
+    ]
+    keys = ["date", *scope]
     if out.duplicated(keys).any():
         raise DataContractError(f"duplicate state keys: {','.join(keys)}")
-    return out.sort_values(keys, kind="mergesort").reset_index(drop=True)
+    return out.sort_values(["date", *scope], kind="mergesort").reset_index(drop=True)
 
 
 def _evidence(
@@ -234,7 +256,9 @@ def classify_state(frame: pd.DataFrame, settings: Settings) -> pd.DataFrame:
     )
 
     out["candidate_state"] = candidates
-    out["confirmed_state"] = _confirm_candidates(confirmation_input, settings.confirm_days)
+    out["confirmed_state"] = _confirm_candidates(
+        confirmation_input, out, settings.confirm_days
+    )
     out["coverage_quality"] = qualities
     out["evidence"] = evidence_values
     out["confidence"] = confidences
