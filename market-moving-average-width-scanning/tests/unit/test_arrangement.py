@@ -25,3 +25,12 @@ def test_classifies_short_repair_as_unconfirmed() -> None:
 def test_missing_long_period_is_conflict() -> None:
     row = arrangement_row(ma60_breadth=pd.NA)
     assert classify_arrangement(row, tolerance=0.01) == "conflict"
+
+
+def test_directional_change_within_tolerance_is_not_directional() -> None:
+    row = arrangement_row(
+        ma5_breadth=0.7,
+        ma20_breadth=0.5,
+        ma5_change_5d=0.005,
+    )
+    assert classify_arrangement(row, tolerance=0.01) == "conflict"

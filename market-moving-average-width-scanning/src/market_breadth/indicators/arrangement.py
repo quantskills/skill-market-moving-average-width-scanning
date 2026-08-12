@@ -28,9 +28,9 @@ def classify_arrangement(row: Mapping[str, float], tolerance: float) -> str:
         return "synchronous_expansion"
     if all(value < -tolerance for value in changes):
         return "synchronous_contraction"
-    if levels[0] > levels[1] + tolerance and changes[0] > 0:
+    if levels[0] > levels[1] + tolerance and changes[0] > tolerance:
         return "short_stronger"
-    if levels[0] < levels[1] - tolerance and changes[0] < 0:
+    if levels[0] < levels[1] - tolerance and changes[0] < -tolerance:
         return "short_weaker"
     if changes[0] > tolerance and changes[1] <= tolerance:
         return "short_repair_unconfirmed"

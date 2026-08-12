@@ -48,3 +48,28 @@ def test_change_metrics_add_prior_only_speed_percentile() -> None:
     assert pd.isna(got.iloc[249]["breadth_percentile"])
     assert pd.isna(got.iloc[250]["breadth_change_5d_percentile"])
     assert got.iloc[250]["breadth_percentile"] == pytest.approx(1.0)
+
+
+def test_change_metrics_accept_custom_percentile_window() -> None:
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2025-01-01", periods=4),
+            "universe": "all_a",
+            "ma_window": 5,
+            "breadth": [0.1, 0.2, 0.3, 0.4],
+        }
+    )
+    got = add_change_metrics(frame, windows=(5,), percentile_window=3)
+    assert pd.isna(got.iloc[2]["breadth_percentile"])
+    assert got.iloc[3]["breadth_percentile"] == pytest.approx(1.0)
+
+
+def test_change_metrics_requires_five_day_window() -> None:
+    with pytest.raises(ValueError, match="must include window 5"):
+        add_change_metrics(breadth_fixture(), windows=(20,))
+
+
+def test_change_metrics_rejects_duplicate_group_date_keys() -> None:
+    frame = pd.concat([breadth_fixture(), breadth_fixture().iloc[[0]]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate change metric keys"):
+        add_change_metrics(frame, windows=(5, 20))

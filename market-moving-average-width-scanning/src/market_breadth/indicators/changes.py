@@ -27,16 +27,42 @@ def _grouped_trailing_percentile(
     return result
 
 
-def add_change_metrics(frame: pd.DataFrame, windows: tuple[int, ...]) -> pd.DataFrame:
+def _validate_window(window: int, label: str) -> None:
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        raise ValueError(f"{label} must be a positive integer")
+
+
+def add_change_metrics(
+    frame: pd.DataFrame,
+    windows: tuple[int, ...],
+    percentile_window: int = 250,
+) -> pd.DataFrame:
     """Add trading-row breadth changes, slopes, and prior-only percentiles."""
+    if not windows or any(
+        isinstance(window, bool) or not isinstance(window, int) or window <= 0
+        for window in windows
+    ):
+        raise ValueError("windows must contain positive integers")
+    if len(set(windows)) != len(windows):
+        raise ValueError("windows must be unique")
+    if 5 not in windows:
+        raise ValueError("windows must include window 5 for breadth_slope_5d")
+    _validate_window(percentile_window, "percentile_window")
+    required = {"date", "universe", "ma_window", "breadth"}
+    if not required.issubset(frame.columns):
+        raise ValueError(f"frame missing required columns: {sorted(required)}")
+    if frame.duplicated(["universe", "ma_window", "date"]).any():
+        raise ValueError("duplicate change metric keys: universe,ma_window,date")
     out = frame.sort_values(["universe", "ma_window", "date"]).copy()
     grouped = out.groupby(["universe", "ma_window"], sort=False)["breadth"]
     for window in windows:
         out[f"breadth_change_{window}d"] = grouped.diff(window)
     out["breadth_slope_5d"] = out["breadth_change_5d"] / 5.0
-    out["breadth_percentile"] = _grouped_trailing_percentile(out, "breadth", 250)
+    out["breadth_percentile"] = _grouped_trailing_percentile(
+        out, "breadth", percentile_window
+    )
     out["breadth_change_5d_percentile"] = _grouped_trailing_percentile(
-        out, "breadth_change_5d", 250
+        out, "breadth_change_5d", percentile_window
     )
     return out
 
