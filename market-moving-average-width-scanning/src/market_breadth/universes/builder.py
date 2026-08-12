@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Mapping
+from numbers import Number
 
 import pandas as pd
 
@@ -23,14 +25,28 @@ INDEX_UNIVERSES = frozenset({"hs300", "zz500", "chinext", "star50"})
 
 
 def _as_iso(values: pd.Series, label: str, *, allow_null: bool = False) -> pd.Series:
+    non_null = values.loc[values.notna()]
+    if non_null.map(lambda value: isinstance(value, Number) and not isinstance(value, bool)).any():
+        raise DataContractError(f"{label} must contain valid dates")
     try:
-        parsed = pd.to_datetime(values, errors="coerce", format="mixed")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            parsed = pd.to_datetime(values, errors="coerce", format="mixed")
     except (TypeError, ValueError) as exc:
         raise DataContractError(f"{label} must contain valid dates") from exc
     invalid = parsed.isna() if not allow_null else parsed.isna() & values.notna()
     if invalid.any():
         raise DataContractError(f"{label} must contain valid dates")
-    return parsed.dt.strftime("%Y-%m-%d")
+    if isinstance(parsed.dtype, pd.DatetimeTZDtype) or parsed.dtype == object:
+        aware = parsed.loc[parsed.notna()].map(
+            lambda value: getattr(value, "tzinfo", None) is not None
+        )
+        if aware.any():
+            raise DataContractError(f"{label} must contain valid dates")
+    try:
+        return parsed.dt.strftime("%Y-%m-%d")
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise DataContractError(f"{label} must contain valid dates") from exc
 
 
 def _validated_date_column(frame: pd.DataFrame, label: str) -> pd.Series:

@@ -116,9 +116,36 @@ def test_index_membership_rejects_invalid_weight_dates(bad_date: object) -> None
         expand_index_membership(weights, ["2026-07-01"])
 
 
-def test_index_membership_rejects_invalid_requested_dates() -> None:
+@pytest.mark.parametrize("bad_date", ["bad-date", 20260701])
+def test_index_membership_rejects_invalid_requested_dates(bad_date: object) -> None:
     with pytest.raises(DataContractError, match="requested date must contain valid dates"):
-        expand_index_membership(weights_fixture(), ["bad-date"])
+        expand_index_membership(weights_fixture(), [bad_date])
+
+
+@pytest.mark.parametrize("bad_date", [20260701, 20260701.0])
+def test_index_membership_rejects_numeric_dates(bad_date: object) -> None:
+    weights = weights_fixture()
+    weights.loc[0, "date"] = bad_date
+
+    with pytest.raises(DataContractError, match="weights date must contain valid dates"):
+        expand_index_membership(weights, ["2026-07-01"])
+
+
+@pytest.mark.parametrize("bad_date", ["2026-07-01T00:00:00+08:00", "2026-07-01T00:00:00Z"])
+def test_index_membership_rejects_timezone_aware_dates(bad_date: str) -> None:
+    weights = weights_fixture()
+    weights.loc[0, "date"] = bad_date
+
+    with pytest.raises(DataContractError, match="weights date must contain valid dates"):
+        expand_index_membership(weights, ["2026-07-01"])
+
+
+def test_index_membership_rejects_mixed_timezone_dates() -> None:
+    weights = weights_fixture()
+    weights.loc[0, "date"] = "2026-07-01T00:00:00+08:00"
+
+    with pytest.raises(DataContractError, match="weights date must contain valid dates"):
+        expand_index_membership(weights, ["2026-07-01"])
 
 
 def test_index_membership_is_sorted_by_contract_keys() -> None:
