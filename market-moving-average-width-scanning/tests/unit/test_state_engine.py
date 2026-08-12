@@ -1,0 +1,86 @@
+import pandas as pd
+import pytest
+
+from market_breadth.models import Settings
+from market_breadth.state_engine.classifier import classify_state
+from market_breadth.state_engine.scoring import heat_score
+
+
+def settings() -> Settings:
+    return Settings(
+        rule_version="test",
+        data_version="test",
+        price_mode="unadjusted",
+        ma_windows=(5, 20, 60, 120),
+        percentile_window=20,
+        change_windows=(5, 20),
+        min_listing_days=60,
+        coverage_block_below=0.90,
+        coverage_warn_below=0.95,
+        low_percentile=0.20,
+        high_percentile=0.80,
+        confirm_days=2,
+        arrangement_tolerance=0.01,
+        peak_lookback=20,
+        peak_min_drop=0.10,
+        benchmark_names={},
+    )
+
+
+def _row(date: str, *, coverage: float = 0.99) -> dict[str, object]:
+    return {
+        "date": date,
+        "coverage": coverage,
+        "ma20_percentile": 0.10,
+        "ma60_percentile": 0.15,
+        "ma20_change_5d": 0.04,
+        "ma20_change_20d": 0.01,
+        "ma60_change_5d": 0.02,
+        "arrangement": "short_repair_unconfirmed",
+        "index_return_20d": -0.02,
+        "peak_decay": False,
+        "cross_market_divergence": False,
+        "cross_confirmation": 0.70,
+    }
+
+
+def two_day_bottom_repair_fixture() -> pd.DataFrame:
+    return pd.DataFrame([_row("2026-08-12"), _row("2026-08-13")])
+
+
+def low_coverage_fixture(coverage: float) -> pd.DataFrame:
+    return pd.DataFrame([_row("2026-08-13", coverage=coverage)])
+
+
+def test_heat_score_uses_locked_weights() -> None:
+    score = heat_score(ma20_pct=0.8, ma60_pct=0.6, speed_pct=0.7,
+                       arrangement_score=75.0, cross_confirmation=0.6)
+    assert score == pytest.approx(70.25)
+
+
+def test_state_requires_three_evidence_items_and_two_days() -> None:
+    got = classify_state(two_day_bottom_repair_fixture(), settings())
+    assert got.iloc[0]["candidate_state"] == "bottom_repair"
+    assert got.iloc[0]["confirmed_state"] == "state_uncertain"
+    assert got.iloc[1]["confirmed_state"] == "bottom_repair"
+    assert len(got.iloc[1]["evidence"]) >= 3
+
+
+def test_blocked_coverage_forces_unknown() -> None:
+    got = classify_state(low_coverage_fixture(0.89), settings())
+    assert got.iloc[0]["confirmed_state"] == "unknown"
+    assert pd.isna(got.iloc[0]["confidence"])
+
+
+def test_conflicting_rules_are_retained_and_uncertain() -> None:
+    row = _row("2026-08-13")
+    row.update(
+        ma20_percentile=0.85,
+        ma60_percentile=0.85,
+        index_return_20d=0.03,
+        ma20_change_20d=-0.01,
+        arrangement="synchronous_expansion",
+    )
+    got = classify_state(pd.DataFrame([row]), settings())
+    assert got.iloc[0]["candidate_state"] == "state_uncertain"
+    assert got.iloc[0]["conflicting_rules"] == ["high_divergence", "high_boil", "trend_expansion"]
