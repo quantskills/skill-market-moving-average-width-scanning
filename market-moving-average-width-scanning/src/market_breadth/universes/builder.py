@@ -19,10 +19,21 @@ MEMBERSHIP_COLUMNS = [
     "source",
     "snapshot_date",
 ]
+INDEX_UNIVERSES = frozenset({"hs300", "zz500", "chinext", "star50"})
 
 
 def _as_iso(values: pd.Series) -> pd.Series:
     return pd.to_datetime(values, errors="raise").dt.strftime("%Y-%m-%d")
+
+
+def _validated_date_column(frame: pd.DataFrame, label: str) -> pd.Series:
+    try:
+        parsed = pd.to_datetime(frame["date"], errors="coerce", format="mixed")
+    except (TypeError, ValueError) as exc:
+        raise DataContractError(f"{label} date must contain valid dates") from exc
+    if parsed.isna().any():
+        raise DataContractError(f"{label} date must contain valid dates")
+    return parsed.dt.strftime("%Y-%m-%d")
 
 
 def _active_as_of(details: pd.DataFrame, date: str) -> pd.Series:
@@ -65,8 +76,8 @@ def build_all_a_membership(
 ) -> pd.DataFrame:
     """Build auditable all-A eligibility for one analysis date."""
     required = {
-        "trade_list": {"symbol"},
-        "daily": {"symbol", "trade_status", "name"},
+        "trade_list": {"date", "symbol"},
+        "daily": {"date", "symbol", "trade_status", "name"},
         "details": {"symbol", "list_date", "delist_date", "name"},
         "trading_days": {"date"},
     }
@@ -76,6 +87,8 @@ def build_all_a_membership(
             raise DataContractError(f"{label} missing required columns: {sorted(required[label])}")
 
     analysis_date = pd.Timestamp(date).strftime("%Y-%m-%d")
+    trade_list_dates = _validated_date_column(trade_list, "trade_list")
+    daily_dates = _validated_date_column(daily, "daily")
     detail = details.copy()
     detail["list_date"] = _as_iso(detail["list_date"])
     detail["delist_date"] = pd.to_datetime(detail["delist_date"], errors="coerce").dt.strftime("%Y-%m-%d")
@@ -88,13 +101,11 @@ def build_all_a_membership(
     )
 
     listed = trade_list.copy()
-    if "date" in listed.columns:
-        listed = listed.loc[_as_iso(listed["date"]).eq(analysis_date)]
+    listed = listed.loc[trade_list_dates.eq(analysis_date)]
     trade_symbols = set(listed["symbol"].astype(str))
 
     status = daily.copy()
-    if "date" in status.columns:
-        status = status.loc[_as_iso(status["date"]).eq(analysis_date)]
+    status = status.loc[daily_dates.eq(analysis_date)]
     status = status.drop_duplicates("symbol", keep="last").set_index("symbol")
 
     rows = []
@@ -157,11 +168,12 @@ def expand_index_memberships(
     """
     if not isinstance(weights_by_universe, Mapping):
         raise DataContractError("index weights must be a mapping of universe to DataFrame")
+    if set(weights_by_universe) != INDEX_UNIVERSES:
+        expected = "hs300/zz500/chinext/star50"
+        raise DataContractError(f"index weights must contain exactly {expected}")
 
     rows = []
     for universe, weights in weights_by_universe.items():
-        if not isinstance(universe, str) or not universe:
-            raise DataContractError("index universe identifiers must be non-empty strings")
         expanded = expand_index_membership(weights, requested_dates).copy()
         expanded["universe"] = universe
         expanded["included"] = True

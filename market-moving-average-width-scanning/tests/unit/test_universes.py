@@ -1,5 +1,7 @@
 import pandas as pd
+import pytest
 
+from market_breadth.errors import DataContractError
 from market_breadth.universes.builder import (
     build_all_a_membership,
     expand_index_membership,
@@ -78,6 +80,20 @@ def test_index_membership_never_uses_future_snapshot() -> None:
     assert got.query("date == '2026-07-01'")["snapshot_date"].max() == "2026-06-30"
 
 
+def test_index_memberships_require_exact_four_universe_keys() -> None:
+    weights = {universe: weights_fixture() for universe in ("hs300", "zz500", "chinext", "star50")}
+
+    with pytest.raises(DataContractError, match="exactly hs300/zz500/chinext/star50"):
+        expand_index_memberships({**weights, "other": weights_fixture()}, ["2026-07-01"])
+
+
+def test_index_memberships_reject_requested_date_without_historical_snapshot() -> None:
+    weights = {universe: weights_fixture() for universe in ("hs300", "zz500", "chinext", "star50")}
+
+    with pytest.raises(DataContractError, match="missing_historical_snapshot:2026-01-01"):
+        expand_index_memberships(weights, ["2026-01-01"])
+
+
 def test_index_memberships_keep_four_universes_distinct_and_auditable() -> None:
     weights = {
         universe: pd.DataFrame(
@@ -98,17 +114,45 @@ def test_index_memberships_keep_four_universes_distinct_and_auditable() -> None:
     got = expand_index_memberships(weights, ["2026-07-01", "2026-07-03"])
 
     assert set(got["universe"]) == set(weights)
-    assert set(got["symbol"]) == {
-        f"{symbol}.SZ"
-        for symbol in ("000001", "000002", "000003", "000004")
-    } | {
-        f"{symbol}9.SZ"
-        for symbol in ("000001", "000002", "000003", "000004")
-    }
+    for universe, symbol in {
+        "hs300": "000001",
+        "zz500": "000002",
+        "chinext": "000003",
+        "star50": "000004",
+    }.items():
+        assert set(got.loc[got["universe"].eq(universe), "symbol"]) == {
+            f"{symbol}.SZ", f"{symbol}9.SZ"
+        }
     assert set(got["snapshot_date"]) == {"2026-06-30", "2026-07-02"}
     assert (got["snapshot_date"] <= got["date"]).all()
     assert set(got["audit_quality"]) == {"historical_snapshot"}
     assert {"date", "universe", "symbol", "snapshot_date", "audit_quality"}.issubset(got.columns)
+
+
+@pytest.mark.parametrize("frame_name", ["trade_list", "daily"])
+def test_all_a_requires_valid_date_columns(frame_name: str) -> None:
+    frames = {
+        "trade_list": trade_list_fixture(),
+        "daily": daily_status_fixture(),
+    }
+    frames[frame_name] = frames[frame_name].drop(columns="date")
+
+    with pytest.raises(DataContractError, match=f"{frame_name} missing required columns"):
+        build_all_a_membership(
+            "2026-08-11", frames["trade_list"], frames["daily"],
+            stock_detail_fixture(), calendar_fixture(), 60,
+        )
+
+
+def test_all_a_rejects_invalid_date_values_in_date_specific_inputs() -> None:
+    trade_list = trade_list_fixture()
+    trade_list.loc[0, "date"] = "not-a-date"
+
+    with pytest.raises(DataContractError, match="trade_list date must contain valid dates"):
+        build_all_a_membership(
+            "2026-08-11", trade_list, daily_status_fixture(),
+            stock_detail_fixture(), calendar_fixture(), 60,
+        )
 
 
 def test_stock_delisted_after_analysis_date_remains_historically_eligible() -> None:
