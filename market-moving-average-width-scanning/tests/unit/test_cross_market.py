@@ -4,7 +4,7 @@ import pytest
 from market_breadth.indicators.cross_market import compare_markets
 
 
-INDEXES = ("hs300", "zz500", "chinext", "star50", "zz1000")
+INDEXES = ("all_a", "hs300", "zz500", "chinext", "star50")
 
 
 def cross_market_fixture() -> pd.DataFrame:
@@ -12,21 +12,23 @@ def cross_market_fixture() -> pd.DataFrame:
         {
             "date": pd.Timestamp("2026-08-13"),
             "universe": INDEXES,
-            "return_20d": [0.080, 0.039, 0.060, 0.055, 0.020],
-            "ma20_breadth": [0.700, 0.783, 0.690, 0.680, 0.600],
-            "ma20_percentile": [0.80, 0.70, 0.90, 0.85, 0.40],
-            "repair_speed_5d": [0.040, 0.080, 0.100, 0.090, 0.010],
-            "ma20_change_5d": [0.030, 0.020, 0.040, 0.030, -0.010],
-            "ma60_change_5d": [0.020, 0.010, 0.030, 0.020, -0.020],
+            "return_20d": [0.020, 0.080, 0.039, 0.060, 0.055],
+            "ma20_breadth": [0.600, 0.700, 0.783, 0.690, 0.680],
+            "ma20_percentile": [0.40, 0.80, 0.70, 0.90, 0.85],
+            "repair_speed_5d": [0.010, 0.040, 0.080, 0.100, 0.090],
+            "ma20_change_5d": [-0.010, 0.030, 0.020, 0.040, 0.030],
+            "ma60_change_5d": [-0.020, 0.020, 0.010, 0.030, 0.020],
+            "coverage": [0.80, 0.99, 0.96, 0.91, 0.89],
         }
     )
 
 
 def test_return_and_breadth_rankings_are_independent() -> None:
     comparison, spreads = compare_markets(cross_market_fixture())
-    assert comparison.iloc[0]["return_rank_20d"] == 1
-    assert comparison.iloc[0]["breadth_rank_ma20"] == 2
-    assert bool(comparison.iloc[0]["participation_mismatch"])
+    hs300 = comparison.query("universe == 'hs300'").iloc[0]
+    assert hs300["return_rank_20d"] == 1
+    assert hs300["breadth_rank_ma20"] == 2
+    assert bool(hs300["participation_mismatch"])
     pair = spreads.query("left_index == 'hs300' and right_index == 'zz500'").iloc[0]
     assert pair["return_20d_spread"] == pytest.approx(0.041)
     assert pair["ma20_breadth_spread"] == pytest.approx(-0.083)
@@ -34,7 +36,7 @@ def test_return_and_breadth_rankings_are_independent() -> None:
 
 def test_structure_label_keeps_supporting_evidence() -> None:
     comparison, _ = compare_markets(cross_market_fixture())
-    row = comparison.iloc[0]
+    row = comparison.query("universe == 'hs300'").iloc[0]
     assert row["structure_label"] == "large_cap_index_narrow_leadership"
     assert row["structure_rule"] == "large_cap_index_narrow_leadership"
     assert row["structure_evidence"]["return_leader"] == ["hs300"]
@@ -68,3 +70,54 @@ def test_growth_internal_divergence_is_after_growth_leadership() -> None:
     frame["repair_speed_5d"] = [0.01, 0.02, 0.03, 0.04, 0.00]
     comparison, _ = compare_markets(frame)
     assert comparison.iloc[0]["structure_label"] == "growth_internal_divergence"
+
+
+def test_all_supported_windows_emit_ranks_leaders_laggards_and_spreads() -> None:
+    frame = cross_market_fixture()
+    for window in (5, 20, 60, 120):
+        frame[f"ma{window}_breadth"] = [0.60, 0.70, 0.80, 0.50, 0.40]
+        frame[f"ma{window}_percentile"] = [0.50, 0.60, 0.70, 0.40, 0.30]
+    frame["return_5d"] = [0.01, 0.04, 0.02, 0.03, -0.01]
+
+    comparison, spreads = compare_markets(frame, windows=(5, 20, 60, 120))
+
+    assert "breadth_rank_ma5" in comparison
+    assert "breadth_rank_ma120" in comparison
+    assert comparison.iloc[0]["leaders"]["breadth_ma5"] == ["zz500"]
+    assert comparison.iloc[0]["laggards"]["breadth_ma5"] == ["star50"]
+    assert {"breadth_ma5_spread", "breadth_ma120_spread"} <= set(spreads)
+    assert {"leader", "laggard"} <= set(spreads["breadth_ma5_spread_type"])
+
+
+def test_coverage_status_uses_explicit_thresholds_and_unknown_when_missing() -> None:
+    frame = cross_market_fixture()
+    comparison, _ = compare_markets(
+        frame, coverage_block_below=0.90, coverage_warn_below=0.95
+    )
+
+    assert comparison["coverage_status"].tolist() == [
+        "blocked", "warning", "pass", "blocked", "pass"
+    ]
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda frame: frame.assign(universe=frame["universe"].replace({"all_a": "other"})),
+        lambda frame: frame.assign(date=["not-a-date"] * len(frame)),
+        lambda frame: frame.assign(return_20d=frame["return_20d"].where(frame.index != 0)),
+        lambda frame: frame.assign(ma20_breadth=frame["ma20_breadth"].astype(str)),
+    ],
+)
+def test_invalid_universe_date_null_or_metric_is_rejected(mutator) -> None:
+    with pytest.raises(ValueError):
+        compare_markets(mutator(cross_market_fixture()))
+
+
+def test_shuffled_input_has_deterministic_sorted_outputs() -> None:
+    frame = cross_market_fixture()
+    expected_comparison, expected_spreads = compare_markets(frame)
+    actual_comparison, actual_spreads = compare_markets(frame.sample(frac=1, random_state=7))
+
+    pd.testing.assert_frame_equal(actual_comparison, expected_comparison)
+    pd.testing.assert_frame_equal(actual_spreads, expected_spreads)
