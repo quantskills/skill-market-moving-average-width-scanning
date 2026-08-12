@@ -20,6 +20,7 @@ from market_breadth.errors import (
     DataContractError,
     InsufficientCoverageError,
     PublicationError,
+    ValidationError,
 )
 
 
@@ -425,7 +426,13 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_validate_parser().parse_args(argv)
         _load_settings(args.config)
-        if args.consistency is not None:
+        if args.offline:
+            from market_breadth.validation import run_offline_validation
+            checks = run_offline_validation()
+            print("offline validation: PASS")
+            for check in checks:
+                print(f"  {check.name}: {check.message}")
+        elif args.consistency is not None:
             validate_consistency(args.consistency, args.daily_output, latest_days=args.latest_days)
         elif args.prepare_manual_sample is not None:
             prepare_manual_sample(args.prepare_manual_sample, sample_size=args.sample_size, seed=args.seed)
@@ -439,7 +446,7 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
         return EXIT_SUCCESS
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_OPERATIONAL
-    except (ValueError, DataContractError, jsonschema.ValidationError, OSError, UnicodeDecodeError) as exc:
+    except (ValueError, ValidationError, DataContractError, jsonschema.ValidationError, OSError, UnicodeDecodeError) as exc:
         print(f"validation error: {exc}")
         return EXIT_VALIDATION
     except (AuthenticationError, ConfigurationError, RuntimeError) as exc:
