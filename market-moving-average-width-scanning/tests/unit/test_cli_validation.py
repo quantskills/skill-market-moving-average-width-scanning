@@ -83,6 +83,46 @@ def test_offline_output_validation_rejects_unlisted_files(tmp_path) -> None:
         cli.validate_offline_output(output)
 
 
+@pytest.mark.parametrize("unexpected", ["unexpected.txt", "unexpected-dir"])
+def test_offline_output_validation_rejects_unexpected_root_entries(tmp_path, unexpected) -> None:
+    output = tmp_path / "output"
+    latest = output / "latest"
+    latest.mkdir(parents=True)
+    report = latest / "report.md"
+    report.write_text("# Valid report\n", encoding="utf-8")
+    manifest = {
+        "validation_status": "pass",
+        "output_mode": "markdown",
+        "files": {"latest/report.md": cli._sha256(report)},
+    }
+    (output / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    extra = output / unexpected
+    if unexpected.endswith("-dir"):
+        extra.mkdir()
+    else:
+        extra.write_text("not published", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unexpected root"):
+        cli.validate_offline_output(output)
+
+
+def test_offline_output_validation_allows_publisher_lock(tmp_path) -> None:
+    output = tmp_path / "output"
+    latest = output / "latest"
+    latest.mkdir(parents=True)
+    report = latest / "report.md"
+    report.write_text("# Valid report\n", encoding="utf-8")
+    manifest = {
+        "validation_status": "pass",
+        "output_mode": "markdown",
+        "files": {"latest/report.md": cli._sha256(report)},
+    }
+    (output / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (output / ".publish.lock").touch()
+
+    assert cli.validate_offline_output(output) == manifest
+
+
 def test_offline_output_validation_rejects_symlink_manifest(tmp_path) -> None:
     output = tmp_path / "output"
     output.mkdir()

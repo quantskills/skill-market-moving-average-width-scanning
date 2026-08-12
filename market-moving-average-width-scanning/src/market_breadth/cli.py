@@ -190,6 +190,20 @@ def _sha256(path: Path) -> str:
 
 def validate_offline_output(root: Path) -> dict[str, object]:
     root = _checked_directory(root, "output")
+    allowed_root_entries = {"MANIFEST.json", ".publish.lock", "latest", "history"}
+    unexpected_root_entries = (
+        sorted(path.name for path in root.iterdir() if path.name not in allowed_root_entries)
+        if root.exists()
+        else []
+    )
+    if unexpected_root_entries:
+        raise ValueError(
+            "output contains unexpected root entries: "
+            + ", ".join(unexpected_root_entries)
+        )
+    lock_path = root / ".publish.lock"
+    if lock_path.exists() and (lock_path.is_symlink() or not lock_path.is_file()):
+        raise ValueError(".publish.lock must be a regular file")
     for name in ("latest", "history"):
         directory = root / name
         if directory.is_symlink() or directory.exists() and not directory.is_dir():
