@@ -154,8 +154,15 @@ def read_table(root: Path, table: str) -> pd.DataFrame:
 
 def export_csv(root: Path, table: str, path: Path) -> Path:
     frame = read_table(root, table)
-    temporary = path.with_suffix(".csv.tmp")
-    temporary.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(temporary, index=False)
-    os.replace(temporary, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        os.close(descriptor)
+        frame.to_csv(temporary, index=False)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return path

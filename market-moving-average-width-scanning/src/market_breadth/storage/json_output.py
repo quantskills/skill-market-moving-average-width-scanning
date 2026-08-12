@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import date, datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -25,8 +26,11 @@ def _native(value: Any) -> Any:
         return [_native(item) for item in value.tolist()]
     if isinstance(value, dict):
         return {str(key): _native(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
+    if isinstance(value, (list, tuple)):
         return [_native(item) for item in value]
+    if isinstance(value, set):
+        values = [_native(item) for item in value]
+        return sorted(values, key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     if isinstance(value, Enum):
         return _native(value.value)
     if isinstance(value, (pd.Timestamp, datetime, date)):
@@ -78,15 +82,25 @@ def _load_schema() -> dict[str, object]:
 
 
 def write_daily_payload(payload: dict[str, object], schema: dict[str, object], path: Path) -> None:
-    jsonschema.validate(payload, schema, format_checker=FormatChecker())
-    _validate_evidence(payload, schema)
+    native = _native(payload)
+    jsonschema.validate(native, schema, format_checker=FormatChecker())
+    _validate_evidence(native, schema)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        os.close(descriptor)
+        temporary.write_bytes(_canonical_json_bytes(native))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _validate_evidence(value: Any, schema: dict[str, object]) -> None:
+    if "$defs" not in schema or "evidence_item" not in schema["$defs"]:
+        return
     evidence_schema = schema["$defs"]["evidence_item"]
     validator = jsonschema.Draft202012Validator(evidence_schema, format_checker=FormatChecker())
 
@@ -109,3 +123,7 @@ def _validate_payload(payload: dict[str, object]) -> None:
     schema = _load_schema()
     jsonschema.validate(payload, schema, format_checker=FormatChecker())
     _validate_evidence(payload, schema)
+
+
+def _canonical_json_bytes(value: Any) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")

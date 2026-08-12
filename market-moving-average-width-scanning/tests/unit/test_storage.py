@@ -149,6 +149,53 @@ def test_daily_json_matches_schema(golden_market_state, market_state_schema, tmp
     write_daily_payload(payload, market_state_schema, repeat)
     assert json.loads(output.read_text(encoding="utf-8")) == golden_market_state
     assert output.read_bytes() == repeat.read_bytes()
+    golden_path = Path(__file__).parents[1] / "golden" / "market_state.json"
+    assert output.read_bytes() == golden_path.read_bytes()
+
+
+def test_json_canonicalizes_mapping_order_and_sets(golden_market_state, market_state_schema, tmp_path) -> None:
+    payload = dict(golden_market_state)
+    payload["benchmark_symbols"] = {"000905.SH", "000300.SH"}
+    payload["data_quality"] = {"status": "pass", "evidence": []}
+    from market_breadth.storage.json_output import write_daily_payload
+
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    write_daily_payload(payload, market_state_schema, first)
+    reordered = {key: payload[key] for key in reversed(list(payload))}
+    write_daily_payload(reordered, market_state_schema, second)
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_json_and_csv_atomic_writes_use_distinct_temp_names(tmp_path, monkeypatch) -> None:
+    import market_breadth.storage.json_output as json_output
+    import market_breadth.storage.parquet as parquet
+
+    json_temps = []
+    real_json_replace = json_output.os.replace
+
+    def record_json_replace(source, target):
+        json_temps.append(Path(source).name)
+        real_json_replace(source, target)
+
+    monkeypatch.setattr(json_output.os, "replace", record_json_replace)
+    payload = {"date": "2026-08-11"}
+    schema = {"type": "object", "properties": {"date": {"type": "string"}}}
+    json_output.write_daily_payload(payload, schema, tmp_path / "result.json")
+    json_output.write_daily_payload(payload, schema, tmp_path / "result.json")
+    assert len(set(json_temps)) == 2
+
+    csv_temps = []
+    real_csv_replace = parquet.os.replace
+
+    def record_csv_replace(source, target):
+        csv_temps.append(Path(source).name)
+        real_csv_replace(source, target)
+
+    monkeypatch.setattr(parquet.os, "replace", record_csv_replace)
+    parquet.export_csv(tmp_path, "breadth", tmp_path / "result.csv")
+    parquet.export_csv(tmp_path, "breadth", tmp_path / "result.csv")
+    assert len(set(csv_temps)) == 2
 
 
 def test_daily_json_rejects_invalid_reference_evidence(golden_market_state) -> None:
