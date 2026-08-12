@@ -171,8 +171,11 @@ def expand_index_membership(weights: pd.DataFrame, requested_dates: list[str]) -
         rows.append(members)
     if not rows:
         return normalized.assign(snapshot_date=pd.Series(dtype=str)).iloc[0:0]
+    expanded = pd.concat(rows, ignore_index=True)
+    if expanded.duplicated(["date", "symbol"]).any():
+        raise DataContractError("duplicate index membership primary keys: date,symbol")
     return (
-        pd.concat(rows, ignore_index=True)
+        expanded
         .sort_values(["date", "symbol", "snapshot_date"], kind="mergesort")
         .reset_index(drop=True)
     )
@@ -211,6 +214,10 @@ def expand_index_memberships(
         )
 
     out = pd.concat(rows, ignore_index=True)
+    if out.duplicated(["date", "universe", "symbol"]).any():
+        raise DataContractError(
+            "duplicate index membership primary keys: date,universe,symbol"
+        )
     return out.sort_values(["date", "universe", "symbol"]).reset_index(drop=True)
 
 

@@ -166,6 +166,28 @@ def test_index_membership_is_sorted_by_contract_keys() -> None:
     ]
 
 
+def test_index_memberships_reject_duplicate_primary_keys_independent_of_input_order() -> None:
+    duplicate = pd.DataFrame(
+        {
+            "date": ["2026-07-02", "2026-07-02"],
+            "symbol": ["000002.SZ", "000002.SZ"],
+            "weight": [0.25, 0.75],
+        }
+    )
+    weights = {
+        universe: weights_fixture()
+        for universe in ("hs300", "zz500", "chinext", "star50")
+    }
+    messages = []
+    for order in ([0, 1], [1, 0]):
+        permuted = {**weights, "hs300": duplicate.iloc[order].reset_index(drop=True)}
+        with pytest.raises(DataContractError, match="duplicate index membership primary keys") as exc:
+            expand_index_memberships(permuted, ["2026-07-03"])
+        messages.append(str(exc.value))
+
+    assert messages == [messages[0], messages[0]]
+
+
 def test_index_memberships_require_exact_four_universe_keys() -> None:
     weights = {universe: weights_fixture() for universe in ("hs300", "zz500", "chinext", "star50")}
 
