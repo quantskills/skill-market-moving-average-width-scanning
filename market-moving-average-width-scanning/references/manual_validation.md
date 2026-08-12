@@ -1,0 +1,26 @@
+# Manual validation workflow
+
+Use `tests/fixtures/manual_sample_template.csv` as the review worksheet. Keep at
+least 20 distinct dates, fill the `expected_*` columns from an independent
+calculation, and compare them with the generated `actual_*` columns.
+
+Run:
+
+```bash
+python market-moving-average-width-scanning/scripts/validate.py --manual-sample PATH
+```
+
+The checker writes the `matched` column using exact agreement across all three
+count fields, rewrites the CSV, and requires at least 95% exact-row agreement.
+Successful validation updates the manual-agreement section of
+`market-moving-average-width-scanning-production/validation/ANALYSIS_REPORT.md`.
+
+The online smoke test is opt-in:
+
+```bash
+RUN_PANDA_ONLINE=1 python -m pytest market-moving-average-width-scanning/tests/integration/test_panda_online.py -v
+```
+
+Credentials must be supplied through `PANDA_DATA_USERNAME` and
+`PANDA_DATA_PASSWORD` in the process environment or a secret manager. Never
+place credential values in this worksheet, reports, logs, or repository files.

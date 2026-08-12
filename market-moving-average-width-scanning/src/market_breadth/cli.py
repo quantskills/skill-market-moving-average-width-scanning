@@ -476,12 +476,13 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
         elif args.prepare_manual_sample is not None:
             prepare_manual_sample(args.prepare_manual_sample, sample_size=args.sample_size, seed=args.seed)
         elif args.manual_sample is not None:
-            validate_manual_sample(args.manual_sample)
+            from market_breadth.validation import validate_manual_sample as validate_reported_manual_sample
+            validate_reported_manual_sample(args.manual_sample)
         elif args.output is not None or args.daily_output is not None:
             validate_offline_output(args.output or args.daily_output)
         if args.online:
-            from market_breadth.data_adapter.panda import PandaDataGateway
-            resolve_completed_trading_date(PandaDataGateway.from_environment())
+            from market_breadth.validation import validate_online
+            validate_online()
         return EXIT_SUCCESS
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_OPERATIONAL

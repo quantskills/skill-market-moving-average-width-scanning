@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
+import io
 import json
+import os
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -12,6 +16,8 @@ import jsonschema
 import pandas as pd
 
 from .config import load_settings
+from .data_adapter.benchmarks import resolve_benchmark_symbols
+from .data_adapter.panda import PandaDataGateway
 from .errors import ValidationError
 from .indicators.changes import trailing_percentile
 from .storage.json_output import SCHEMA_PATH, _validate_evidence
@@ -20,6 +26,9 @@ from .storage.json_output import SCHEMA_PATH, _validate_evidence
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
 GOLDEN = ROOT / "tests" / "golden" / "market_state.json"
+PRODUCTION_REPORT = ROOT.parent / "market-moving-average-width-scanning-production" / "validation" / "ANALYSIS_REPORT.md"
+ONLINE_START = "2026-08-01"
+ONLINE_END = "2026-08-11"
 
 
 @dataclass(frozen=True)
@@ -193,4 +202,111 @@ def run_offline_validation(output: Path | None = None) -> list[ValidationCheck]:
     return checks
 
 
-__all__ = ["ValidationCheck", "check_publication_artifacts", "run_offline_validation"]
+def _write_acceptance_report(section: str) -> None:
+    PRODUCTION_REPORT.parent.mkdir(parents=True, exist_ok=True)
+    existing = PRODUCTION_REPORT.read_text(encoding="utf-8") if PRODUCTION_REPORT.exists() else "# Validation analysis report\n"
+    marker = "## Manual agreement"
+    if section.startswith(marker) and marker in existing:
+        before, remainder = existing.split(marker, 1)
+        next_section = remainder.find("\n## ")
+        suffix = remainder[next_section:] if next_section >= 0 else ""
+        existing = before.rstrip() + "\n\n" + section.rstrip() + suffix
+    else:
+        existing = existing.rstrip() + "\n\n" + section.rstrip() + "\n"
+    PRODUCTION_REPORT.write_text(existing, encoding="utf-8")
+
+
+def validate_manual_sample(path: Path) -> float:
+    frame = pd.read_csv(path)
+    required = {
+        "date", "universe", "ma_window", "expected_eligible_count",
+        "expected_calculable_count", "expected_above_ma_count",
+        "actual_eligible_count", "actual_calculable_count", "actual_above_ma_count",
+        "matched", "reviewer_note",
+    }
+    missing = sorted(required.difference(frame.columns))
+    if missing:
+        raise ValidationError(f"manual sample missing required fields: {missing}")
+    if frame["date"].nunique() < 20:
+        raise ValidationError("manual sample requires at least 20 distinct dates")
+    count_columns = [column for column in required if column.endswith("_count")]
+    for column in count_columns:
+        values = pd.to_numeric(frame[column], errors="coerce")
+        if values.isna().any() or (values < 0).any() or (values % 1 != 0).any():
+            raise ValidationError(f"manual sample field {column} must contain non-negative integers")
+        frame[column] = values.astype("int64")
+    expected = frame[["expected_eligible_count", "expected_calculable_count", "expected_above_ma_count"]].to_numpy()
+    actual = frame[["actual_eligible_count", "actual_calculable_count", "actual_above_ma_count"]].to_numpy()
+    frame["matched"] = (expected == actual).all(axis=1)
+    agreement = float(frame["matched"].mean())
+    frame.to_csv(path, index=False)
+    if agreement < 0.95:
+        raise ValidationError(f"manual agreement {agreement:.2%} is below 95%")
+    _write_acceptance_report(
+        f"## Manual agreement\n\n- Sample: `{path}`\n- Agreement: **{agreement:.2%}** (PASS; exact-row agreement)"
+    )
+    return agreement
+
+
+def _assert_frame(name: str, frame: pd.DataFrame, columns: set[str], end_date: str, keys: list[str]) -> None:
+    if frame.empty:
+        raise ValidationError(f"{name} returned an empty frame")
+    missing = columns.difference(frame.columns)
+    if missing:
+        raise ValidationError(f"{name} missing normalized columns: {sorted(missing)}")
+    dates = pd.to_datetime(frame["date"], errors="coerce")
+    if dates.isna().any() or dates.gt(pd.Timestamp(end_date)).any():
+        raise ValidationError(f"{name} contains a date later than {end_date}")
+    if frame.duplicated(keys).any():
+        raise ValidationError(f"{name} contains duplicate primary keys: {keys}")
+
+
+def validate_online() -> list[ValidationCheck]:
+    settings = load_settings(ROOT / "config" / "defaults.yml")
+    gateway = PandaDataGateway.from_environment()
+    captured = io.StringIO()
+    with redirect_stdout(captured), redirect_stderr(captured):
+        calendar = gateway.trade_calendar(ONLINE_START, ONLINE_END)
+        detail = gateway.index_detail()
+        resolved = resolve_benchmark_symbols(detail, settings.benchmark_names)
+        trade_list = gateway.trade_list(ONLINE_END)
+        stock_daily = gateway.stock_daily(["000001.SZ"], ONLINE_START, ONLINE_END)
+        weights = {
+            universe: gateway.index_weights(resolved[universe], "20260701", ONLINE_END)
+            for universe in ("hs300", "zz500", "chinext", "star50")
+        }
+        index_daily = gateway.index_daily(list(resolved.values()), ONLINE_START, ONLINE_END)
+    secrets = [os.environ.get(name) for name in ("PANDA_DATA_USERNAME", "PANDA_DATA_PASSWORD")]
+    if any(secret and secret in captured.getvalue() for secret in secrets):
+        raise ValidationError("online output contains a credential value")
+    _assert_frame("trade_calendar", calendar, {"date", "is_trading_day"}, ONLINE_END, ["date"])
+    _assert_frame("stock_daily", stock_daily, {"date", "symbol", "close", "trade_status", "name"}, ONLINE_END, ["date", "symbol"])
+    _assert_frame("index_daily", index_daily, {"date", "symbol", "close"}, ONLINE_END, ["date", "symbol"])
+    for universe, frame in weights.items():
+        if frame.empty:
+            raise ValidationError(f"index_weights[{universe}] returned an empty frame")
+        if "date" in frame:
+            dates = pd.to_datetime(frame["date"], errors="coerce")
+            if dates.isna().any() or dates.gt(pd.Timestamp(ONLINE_END)).any():
+                raise ValidationError(f"index_weights[{universe}] contains an invalid date")
+    if trade_list.empty:
+        raise ValidationError("trade_list returned an empty frame")
+    package_versions = ", ".join(
+        f"{name}={importlib.metadata.version(name)}" for name in ("pandas", "panda-data")
+    )
+    _write_acceptance_report(
+        "## Online validation\n\n"
+        f"- Command: `python market-moving-average-width-scanning/scripts/validate.py --online`\n"
+        f"- Package versions: {package_versions}\n"
+        f"- Resolved symbols: {resolved}\n"
+        f"- Checked date range: {ONLINE_START} through {ONLINE_END}\n"
+        "- Endpoint/schema results: PASS (calendar, trade list, stock daily, four index weights, five index daily)\n"
+        "- Secret-redaction result: PASS (credential values absent from captured output)"
+    )
+    return [ValidationCheck("online_endpoints", True, "all required endpoint schemas and keys valid")]
+
+
+__all__ = [
+    "ValidationCheck", "check_publication_artifacts", "run_offline_validation",
+    "validate_manual_sample", "validate_online",
+]

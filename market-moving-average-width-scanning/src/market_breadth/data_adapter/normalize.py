@@ -57,7 +57,10 @@ def normalize_index_daily(raw: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_calendar(raw: pd.DataFrame) -> pd.DataFrame:
-    aliases = {"date": ("date", "cal_date", "trade_date"), "is_trading_day": ("is_trading_day",)}
+    aliases = {
+        "date": ("date", "cal_date", "trade_date", "nature_date"),
+        "is_trading_day": ("is_trading_day", "is_trade"),
+    }
     out = _rename_aliases(raw, aliases)[["date", "is_trading_day"]].copy()
     out["date"] = pd.to_datetime(out["date"], errors="raise").dt.strftime("%Y-%m-%d")
     return out.sort_values("date").reset_index(drop=True)
