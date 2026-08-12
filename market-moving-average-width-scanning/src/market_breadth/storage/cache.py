@@ -10,6 +10,8 @@ from datetime import date as date_type
 from pathlib import Path
 from typing import Any
 
+from market_breadth.errors import DataContractError
+
 
 def cache_key(
     endpoint: str,
@@ -63,6 +65,7 @@ def validate_cache(
     date_start: str | None = None,
     date_end: str | None = None,
     require_date_range: bool = False,
+    infer_date_range: bool = False,
     rule_version: str | None = None,
     data_version: str | None = None,
     start_date: str | None = None,
@@ -74,7 +77,10 @@ def validate_cache(
     date_start = date_start or start_date
     date_end = date_end or end_date
     if not isinstance(envelope, dict):
-        return False
+        raise DataContractError("cache envelope must be a JSON object")
+    if infer_date_range:
+        date_start = envelope.get("date_start")
+        date_end = envelope.get("date_end")
     if require_date_range and (not isinstance(date_start, str) or not isinstance(date_end, str)):
         return False
     if (date_start is None) != (date_end is None):
@@ -199,5 +205,5 @@ def read_cache(
         ):
             return None
         return envelope["payload"]
-    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, DataContractError):
         return None

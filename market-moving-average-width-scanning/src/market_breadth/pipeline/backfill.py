@@ -11,7 +11,7 @@ import json
 
 from market_breadth.data_adapter.benchmarks import resolve_benchmark_symbols
 from market_breadth.data_adapter.gateway import MarketDataGateway
-from market_breadth.errors import InsufficientCoverageError
+from market_breadth.errors import DataContractError, InsufficientCoverageError
 from market_breadth.models import Settings
 from market_breadth.pipeline.common import (
     NormalizedInputs,
@@ -141,15 +141,18 @@ def load_persisted_result(root: Path, settings: Settings) -> tuple[PipelineResul
             envelope = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        date_start = envelope.get("date_start")
-        date_end = envelope.get("date_end")
-        if not validate_cache(
-            envelope, "pipeline_result", {"kind": "historical"}, settings.data_version,
-            rule_revision=contract["rule_revision"], data_revision=contract["data_revision"],
-            source_revision=contract["source_revision"], date_start=date_start,
-            date_end=date_end, require_date_range=True,
-        ) or not isinstance(envelope.get("payload"), dict):
+        try:
+            valid = validate_cache(
+                envelope, "pipeline_result", {"kind": "historical"}, settings.data_version,
+                rule_revision=contract["rule_revision"], data_revision=contract["data_revision"],
+                source_revision=contract["source_revision"], require_date_range=True,
+                infer_date_range=True,
+            )
+        except DataContractError:
             continue
+        if not valid or not isinstance(envelope.get("payload"), dict):
+            continue
+        date_end = envelope["date_end"]
         try:
             modified = path.stat().st_mtime_ns
         except OSError:

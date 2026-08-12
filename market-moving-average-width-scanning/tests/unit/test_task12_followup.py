@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import pytest
 
-from market_breadth.errors import InsufficientCoverageError
+from market_breadth.errors import DataContractError, InsufficientCoverageError
 from market_breadth.models import Settings
 from market_breadth.pipeline.backfill import (
     load_persisted_result,
@@ -14,7 +14,7 @@ from market_breadth.pipeline.backfill import (
 )
 from market_breadth.pipeline.common import PipelineResult
 from market_breadth.pipeline.common import _prepare_market_inputs
-from market_breadth.storage.cache import cache_key, read_cache, write_cache
+from market_breadth.storage.cache import cache_key, read_cache, validate_cache, write_cache
 
 
 def _settings() -> Settings:
@@ -76,6 +76,17 @@ def test_load_persisted_result_rejects_malformed_payload(tmp_path) -> None:
     )
 
     assert load_persisted_result(tmp_path, settings) is None
+
+
+def test_load_persisted_result_rejects_non_object_json_root(tmp_path) -> None:
+    settings = _settings()
+    entries = tmp_path / "entries"
+    entries.mkdir()
+    (entries / "non-object.json").write_text("[]", encoding="utf-8")
+
+    assert load_persisted_result(tmp_path, settings) is None
+    with pytest.raises(DataContractError, match="JSON object"):
+        validate_cache([], "pipeline_result", {"kind": "historical"}, settings.data_version)
 
 
 def test_cache_identity_includes_revisions_and_date_range(tmp_path) -> None:
