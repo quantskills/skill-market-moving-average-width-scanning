@@ -217,6 +217,24 @@ def validate_offline_output(root: Path) -> dict[str, object]:
     mode = manifest.get("output_mode")
     if mode not in expected_by_mode or set(files) != expected_by_mode[mode]:
         raise ValueError("manifest artifact set does not match output mode")
+    actual_files = set()
+    for name in ("latest", "history"):
+        directory = root / name
+        if directory.is_dir():
+            actual_files.update(
+                str(path.relative_to(root))
+                for path in directory.rglob("*")
+                if path.is_file()
+            )
+    unexpected_files = sorted(actual_files - expected_by_mode[mode])
+    missing_files = sorted(expected_by_mode[mode] - actual_files)
+    if unexpected_files or missing_files:
+        details = []
+        if unexpected_files:
+            details.append(f"unexpected: {', '.join(unexpected_files)}")
+        if missing_files:
+            details.append(f"missing: {', '.join(missing_files)}")
+        raise ValueError("filesystem artifact set does not match output mode (" + "; ".join(details) + ")")
     allowed = {
         "latest/market_state.json", "latest/report.md", "latest/quality.json",
         "history/universe_membership.parquet", "history/breadth.parquet",
