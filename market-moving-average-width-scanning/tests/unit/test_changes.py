@@ -25,6 +25,12 @@ def test_percentile_uses_only_prior_observations() -> None:
     assert got.iloc[3] == 1.0
 
 
+@pytest.mark.parametrize("window", [0, -1])
+def test_percentile_rejects_non_positive_window(window: int) -> None:
+    with pytest.raises(ValueError, match="window must be a positive integer"):
+        trailing_percentile(pd.Series([0.1, 0.2]), window=window)
+
+
 def test_change_metrics_use_trading_rows() -> None:
     got = add_change_metrics(breadth_fixture(), windows=(5, 20))
     assert got.iloc[20]["breadth_change_20d"] == pytest.approx(

@@ -8,6 +8,7 @@ import pandas as pd
 
 def trailing_percentile(series: pd.Series, window: int) -> pd.Series:
     """Return each value's percentile among exactly the preceding observations."""
+    _validate_window(window, "window")
     result = pd.Series(np.nan, index=series.index, dtype=float)
     for i in range(window, len(series)):
         history = series.iloc[i - window : i].dropna()
