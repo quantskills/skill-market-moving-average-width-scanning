@@ -3,6 +3,7 @@ import pandas as pd
 from market_breadth.universes.builder import (
     build_all_a_membership,
     expand_index_membership,
+    expand_index_memberships,
 )
 
 
@@ -75,6 +76,39 @@ def test_index_membership_never_uses_future_snapshot() -> None:
     got = expand_index_membership(weights_fixture(), ["2026-06-30", "2026-07-01"])
     assert got.query("date == '2026-06-30'")["snapshot_date"].max() <= "2026-06-30"
     assert got.query("date == '2026-07-01'")["snapshot_date"].max() == "2026-06-30"
+
+
+def test_index_memberships_keep_four_universes_distinct_and_auditable() -> None:
+    weights = {
+        universe: pd.DataFrame(
+            {
+                "date": ["2026-06-30", "2026-07-02"],
+                "symbol": [f"{symbol}.SZ", f"{symbol}9.SZ"],
+                "weight": [1.0, 1.0],
+            }
+        )
+        for universe, symbol in {
+            "hs300": "000001",
+            "zz500": "000002",
+            "chinext": "000003",
+            "star50": "000004",
+        }.items()
+    }
+
+    got = expand_index_memberships(weights, ["2026-07-01", "2026-07-03"])
+
+    assert set(got["universe"]) == set(weights)
+    assert set(got["symbol"]) == {
+        f"{symbol}.SZ"
+        for symbol in ("000001", "000002", "000003", "000004")
+    } | {
+        f"{symbol}9.SZ"
+        for symbol in ("000001", "000002", "000003", "000004")
+    }
+    assert set(got["snapshot_date"]) == {"2026-06-30", "2026-07-02"}
+    assert (got["snapshot_date"] <= got["date"]).all()
+    assert set(got["audit_quality"]) == {"historical_snapshot"}
+    assert {"date", "universe", "symbol", "snapshot_date", "audit_quality"}.issubset(got.columns)
 
 
 def test_stock_delisted_after_analysis_date_remains_historically_eligible() -> None:

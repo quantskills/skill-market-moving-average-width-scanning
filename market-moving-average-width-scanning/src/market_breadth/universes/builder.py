@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 import pandas as pd
 
@@ -145,9 +146,45 @@ def expand_index_membership(weights: pd.DataFrame, requested_dates: list[str]) -
     return pd.concat(rows, ignore_index=True)
 
 
+def expand_index_memberships(
+    weights_by_universe: Mapping[str, pd.DataFrame], requested_dates: list[str]
+) -> pd.DataFrame:
+    """Expand multiple point-in-time index universes with explicit identities.
+
+    Each mapping value is an index-weight snapshot table.  For every requested
+    date, only the latest snapshot on or before that date is used; a later
+    snapshot is never used as a proxy for an earlier analysis date.
+    """
+    if not isinstance(weights_by_universe, Mapping):
+        raise DataContractError("index weights must be a mapping of universe to DataFrame")
+
+    rows = []
+    for universe, weights in weights_by_universe.items():
+        if not isinstance(universe, str) or not universe:
+            raise DataContractError("index universe identifiers must be non-empty strings")
+        expanded = expand_index_membership(weights, requested_dates).copy()
+        expanded["universe"] = universe
+        expanded["included"] = True
+        expanded["exclusion_reason"] = ""
+        expanded["source"] = expanded.get("source", "panda_data")
+        expanded["audit_quality"] = "historical_snapshot"
+        rows.append(expanded)
+
+    if not rows:
+        return pd.DataFrame(
+            columns=[
+                "date", "universe", "symbol", "snapshot_date", "audit_quality",
+            ]
+        )
+
+    out = pd.concat(rows, ignore_index=True)
+    return out.sort_values(["date", "universe", "symbol"]).reset_index(drop=True)
+
+
 __all__ = [
     "build_all_a_membership",
     "expand_index_membership",
+    "expand_index_memberships",
     "_active_as_of",
     "_exclusion_reason",
     "_snapshot_date",
