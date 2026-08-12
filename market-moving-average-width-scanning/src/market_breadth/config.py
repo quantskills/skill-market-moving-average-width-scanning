@@ -3,8 +3,8 @@ from typing import Any
 
 import yaml
 
-from .models import Settings
 from .errors import ConfigurationError
+from .models import Settings, Universe, _ImmutableDict
 
 
 _REQUIRED_KEYS = (
@@ -38,6 +38,8 @@ def _windows(value: Any, name: str) -> tuple[int, ...]:
     if not isinstance(value, list):
         raise ValueError(f"{name} must be a list of positive integers")
     windows = tuple(_positive_int(item, name) for item in value)
+    if not windows:
+        raise ValueError(f"{name} must not be empty")
     if len(set(windows)) != len(windows):
         raise ValueError(f"{name} must contain unique positive integers")
     return windows
@@ -54,7 +56,7 @@ def load_settings(path: Path) -> Settings:
     try:
         with path.open(encoding="utf-8") as stream:
             data = yaml.safe_load(stream)
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ConfigurationError(f"could not load configuration: {path}") from exc
 
     if not isinstance(data, dict):
@@ -102,11 +104,12 @@ def load_settings(path: Path) -> Settings:
         raise ValueError("min_drop must be between 0 and 1")
 
     benchmark_names = data["benchmark_names"]
+    required_benchmark_names = {universe.value for universe in Universe}
     if not isinstance(benchmark_names, dict) or not all(
         isinstance(key, str) and isinstance(value, str) and value
         for key, value in benchmark_names.items()
-    ):
-        raise ValueError("benchmark_names must map names to non-empty strings")
+    ) or set(benchmark_names) != required_benchmark_names:
+        raise ValueError("benchmark_names must contain exactly the five Universe keys")
 
     return Settings(
         rule_version=data["rule_version"],
@@ -124,5 +127,5 @@ def load_settings(path: Path) -> Settings:
         arrangement_tolerance=arrangement_tolerance,
         peak_lookback=peak_lookback,
         peak_min_drop=peak_min_drop,
-        benchmark_names=benchmark_names,
+        benchmark_names=_ImmutableDict(benchmark_names),
     )
