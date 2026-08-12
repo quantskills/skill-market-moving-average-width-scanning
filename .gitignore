@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.tmp
+*.bak
+.env
+market-moving-average-width-scanning-production/latest/*
+market-moving-average-width-scanning-production/history/*
+market-moving-average-width-scanning-production/validation/*
+market-moving-average-width-scanning-production/.validation/
+market-moving-average-width-scanning/.cache/
+!market-moving-average-width-scanning-production/latest/.gitkeep
+!market-moving-average-width-scanning-production/history/.gitkeep
+!market-moving-average-width-scanning-production/validation/.gitkeep
