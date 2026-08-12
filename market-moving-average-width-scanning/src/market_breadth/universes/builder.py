@@ -1,0 +1,154 @@
+"""Point-in-time stock and index universe membership builders."""
+
+from __future__ import annotations
+
+import re
+
+import pandas as pd
+
+from market_breadth.errors import DataContractError
+
+
+MEMBERSHIP_COLUMNS = [
+    "date",
+    "universe",
+    "symbol",
+    "included",
+    "exclusion_reason",
+    "source",
+    "snapshot_date",
+]
+
+
+def _as_iso(values: pd.Series) -> pd.Series:
+    return pd.to_datetime(values, errors="raise").dt.strftime("%Y-%m-%d")
+
+
+def _active_as_of(details: pd.DataFrame, date: str) -> pd.Series:
+    listed = details["list_date"].le(date)
+    not_delisted = details["delist_date"].isna() | details["delist_date"].gt(date)
+    return listed & not_delisted
+
+
+def _risk_warning(name: object) -> bool:
+    normalized = re.sub(r"[\s　]+", "", str(name or "")).upper()
+    return (
+        normalized.startswith("ST")
+        or normalized.startswith("*ST")
+        or "风险警示" in normalized
+        or "退市整理" in normalized
+    )
+
+
+def _exclusion_reason(row: pd.Series, min_listing_days: int) -> str:
+    if not row["in_trade_list"]:
+        return "not_trade_listed"
+    if not row["active_as_of"]:
+        return "not_active_as_of"
+    if row["risk_warning"]:
+        return "risk_warning"
+    if row["trade_status"] != 1:
+        return "suspended"
+    if row["listing_trading_days"] < min_listing_days:
+        return "listing_age"
+    return ""
+
+
+def build_all_a_membership(
+    date: str,
+    trade_list: pd.DataFrame,
+    daily: pd.DataFrame,
+    details: pd.DataFrame,
+    trading_days: pd.DataFrame,
+    min_listing_days: int,
+) -> pd.DataFrame:
+    """Build auditable all-A eligibility for one analysis date."""
+    required = {
+        "trade_list": {"symbol"},
+        "daily": {"symbol", "trade_status", "name"},
+        "details": {"symbol", "list_date", "delist_date", "name"},
+        "trading_days": {"date"},
+    }
+    frames = {"trade_list": trade_list, "daily": daily, "details": details, "trading_days": trading_days}
+    for label, frame in frames.items():
+        if not isinstance(frame, pd.DataFrame) or not required[label].issubset(frame.columns):
+            raise DataContractError(f"{label} missing required columns: {sorted(required[label])}")
+
+    analysis_date = pd.Timestamp(date).strftime("%Y-%m-%d")
+    detail = details.copy()
+    detail["list_date"] = _as_iso(detail["list_date"])
+    detail["delist_date"] = pd.to_datetime(detail["delist_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    detail["active_as_of"] = _active_as_of(detail, analysis_date)
+
+    listed_days = _as_iso(trading_days["date"])
+    day_count = detail["list_date"].map(
+        lambda listed: int(((listed_days >= listed) & (listed_days <= analysis_date)).sum())
+        if pd.notna(listed) else 0
+    )
+
+    listed = trade_list.copy()
+    if "date" in listed.columns:
+        listed = listed.loc[_as_iso(listed["date"]).eq(analysis_date)]
+    trade_symbols = set(listed["symbol"].astype(str))
+
+    status = daily.copy()
+    if "date" in status.columns:
+        status = status.loc[_as_iso(status["date"]).eq(analysis_date)]
+    status = status.drop_duplicates("symbol", keep="last").set_index("symbol")
+
+    rows = []
+    for _, stock in detail.sort_values("symbol").iterrows():
+        symbol = str(stock["symbol"])
+        daily_row = status.loc[symbol] if symbol in status.index else pd.Series(dtype=object)
+        row = stock.copy()
+        row["symbol"] = symbol
+        row["in_trade_list"] = symbol in trade_symbols
+        row["trade_status"] = daily_row.get("trade_status", 0)
+        row["name"] = daily_row.get("name", stock["name"])
+        row["risk_warning"] = _risk_warning(row["name"])
+        row["listing_trading_days"] = day_count.loc[stock.name]
+        row["exclusion_reason"] = _exclusion_reason(row, min_listing_days)
+        rows.append(row)
+
+    out = pd.DataFrame(rows)
+    out["date"] = analysis_date
+    out["universe"] = "all_a"
+    out["included"] = out["exclusion_reason"].eq("")
+    out["source"] = "panda_data"
+    out["snapshot_date"] = analysis_date
+    return out[MEMBERSHIP_COLUMNS].reset_index(drop=True)
+
+
+def _snapshot_date(weights: pd.DataFrame, requested_date: str) -> str:
+    candidates = weights.loc[weights["date"].le(requested_date), "date"]
+    if candidates.empty:
+        raise DataContractError(f"missing_historical_snapshot:{requested_date}")
+    return str(candidates.max())
+
+
+def expand_index_membership(weights: pd.DataFrame, requested_dates: list[str]) -> pd.DataFrame:
+    """Expand historical index weight snapshots without future backfilling."""
+    if not isinstance(weights, pd.DataFrame) or not {"date", "symbol"}.issubset(weights.columns):
+        raise DataContractError("index weights missing required columns: ['date', 'symbol']")
+    normalized = weights.copy()
+    normalized["date"] = _as_iso(normalized["date"])
+    rows = []
+    for requested in requested_dates:
+        analysis_date = pd.Timestamp(requested).strftime("%Y-%m-%d")
+        snapshot = _snapshot_date(normalized, analysis_date)
+        members = normalized.loc[normalized["date"].eq(snapshot)].copy()
+        members["date"] = analysis_date
+        members["snapshot_date"] = snapshot
+        rows.append(members)
+    if not rows:
+        return normalized.assign(snapshot_date=pd.Series(dtype=str)).iloc[0:0]
+    return pd.concat(rows, ignore_index=True)
+
+
+__all__ = [
+    "build_all_a_membership",
+    "expand_index_membership",
+    "_active_as_of",
+    "_exclusion_reason",
+    "_snapshot_date",
+]
