@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
 import pandas as pd
 
+from market_breadth.errors import DataContractError
 from market_breadth.models import Settings
+from market_breadth.state_engine.scoring import ARRANGEMENT_SCORES, heat_score
 
 
 def candidate_states(row: Mapping[str, float], settings: Settings) -> list[str]:
@@ -56,6 +59,23 @@ def _present(value: Any) -> bool:
     return not pd.isna(value)
 
 
+def _normalise_dates(frame: pd.DataFrame) -> pd.DataFrame:
+    if "date" not in frame.columns:
+        raise DataContractError("state frame missing required column: date")
+    values = frame["date"]
+    if values.map(lambda value: isinstance(value, (bool, int, float))).any():
+        raise DataContractError("state date must contain valid dates")
+    parsed = pd.to_datetime(values, errors="coerce", format="mixed")
+    if parsed.isna().any():
+        raise DataContractError("state date must contain valid dates")
+    out = frame.copy()
+    out["date"] = parsed.dt.strftime("%Y-%m-%d")
+    keys = ["date", "universe"] if "universe" in out.columns else ["date"]
+    if out.duplicated(keys).any():
+        raise DataContractError(f"duplicate state keys: {','.join(keys)}")
+    return out.sort_values(keys, kind="mergesort").reset_index(drop=True)
+
+
 def _evidence(
     row: Mapping[str, Any], state: str, settings: Settings
 ) -> tuple[list[dict[str, Any]], float]:
@@ -63,9 +83,24 @@ def _evidence(
     source_date = str(_value(row, "date"))
     records: list[dict[str, Any]] = []
 
-    def add(metric: str, threshold: float, direction: str, supporting: bool = True) -> None:
+    def add(metric: str, threshold: Any, direction: str, supporting: bool | None = None) -> None:
         value = _value(row, metric)
         if _present(value):
+            if supporting is None:
+                if direction in {"below_or_equal", "not_above"}:
+                    supporting = value <= threshold
+                elif direction == "below":
+                    supporting = value < threshold
+                elif direction == "above_or_equal":
+                    supporting = value >= threshold
+                elif direction == "above":
+                    supporting = value > threshold
+                elif direction == "equals":
+                    supporting = value == threshold
+                elif direction == "true":
+                    supporting = bool(value)
+                else:
+                    supporting = True
             records.append(
                 {
                     "metric": metric,
@@ -73,9 +108,14 @@ def _evidence(
                     "threshold": threshold,
                     "direction": direction,
                     "source_date": source_date,
-                    "supporting": supporting,
+                "supporting": supporting,
                 }
             )
+
+    # Preserve the raw breadth observations that make percentile-derived rules
+    # auditable, even when a row is uncertain or has conflicting matches.
+    add("ma20_breadth", None, "observed")
+    add("ma60_breadth", None, "observed")
 
     if state in {"bottom_repair", "oversold_ice"}:
         add("ma20_percentile", settings.low_percentile, "below_or_equal")
@@ -121,6 +161,34 @@ def _evidence(
     return records, min(margins) if margins else 1.0
 
 
+def _heat_score(row: Mapping[str, Any]) -> float:
+    speed = next(
+        (_value(row, key) for key in (
+            "speed_percentile",
+            "speed_pct",
+            "ma20_change_5d_percentile",
+            "breadth_change_5d_percentile",
+        ) if _present(_value(row, key))),
+        pd.NA,
+    )
+    values = (
+        _value(row, "ma20_percentile"),
+        _value(row, "ma60_percentile"),
+        speed,
+        _value(row, "cross_confirmation"),
+    )
+    if not all(
+        isinstance(value, (int, float)) and math.isfinite(float(value))
+        for value in values
+    ):
+        return float("nan")
+    arrangement_score = ARRANGEMENT_SCORES.get(str(_value(row, "arrangement")), 50.0)
+    return heat_score(
+        float(values[0]), float(values[1]), float(values[2]),
+        arrangement_score, float(values[3]),
+    )
+
+
 def _confidence(row: Mapping[str, Any], evidence: list[dict[str, Any]], margin: float, settings: Settings) -> float:
     coverage = float(row["coverage"])
     coverage_component = min(coverage / settings.coverage_warn_below, 1.0)
@@ -130,7 +198,7 @@ def _confidence(row: Mapping[str, Any], evidence: list[dict[str, Any]], margin: 
 
 def classify_state(frame: pd.DataFrame, settings: Settings) -> pd.DataFrame:
     """Add candidate, confirmed, quality, confidence, evidence, and warnings."""
-    out = frame.copy()
+    out = _normalise_dates(frame)
     candidates: list[str] = []
     evidence_values: list[list[dict[str, Any]]] = []
     confidences: list[float] = []
@@ -157,14 +225,23 @@ def classify_state(frame: pd.DataFrame, settings: Settings) -> pd.DataFrame:
             else float("nan")
         )
 
+    blocked = [quality == "blocked" for quality in qualities]
+    confirmation_input = pd.Series(
+        [
+            candidate if not is_blocked else "__blocked__"
+            for candidate, is_blocked in zip(candidates, blocked)
+        ]
+    )
+
     out["candidate_state"] = candidates
-    out["confirmed_state"] = _confirm_candidates(pd.Series(candidates, index=out.index), settings.confirm_days)
+    out["confirmed_state"] = _confirm_candidates(confirmation_input, settings.confirm_days)
     out["coverage_quality"] = qualities
     out["evidence"] = evidence_values
     out["confidence"] = confidences
     out["divergence_warning"] = divergence_warnings
     out["peak_decay_warning"] = peak_warnings
     out["conflicting_rules"] = conflicts
+    out["heat_score"] = [_heat_score(series.to_dict()) for _, series in out.iterrows()]
     out.loc[out["coverage_quality"] == "blocked", "confirmed_state"] = "unknown"
     return out
 

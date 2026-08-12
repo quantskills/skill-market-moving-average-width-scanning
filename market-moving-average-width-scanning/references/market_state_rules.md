@@ -32,8 +32,10 @@ confirmed label is `state_uncertain`.
 Coverage is classified as `pass` at or above `coverage_warn_below`, `warning`
 between `coverage_block_below` and `coverage_warn_below`, and `blocked` below
 `coverage_block_below`. A blocked row always has confirmed state `unknown` and
-no confidence value. Warning rows retain their state but receive a direct
-coverage penalty.
+no confidence value; it also resets the confirmation run, so blocked rows can
+never contribute to a later confirmation. Warning rows retain their state but
+receive a direct coverage penalty. State inputs are normalized to ISO dates,
+sorted chronologically, and duplicate state keys are rejected.
 
 ## Heat score
 
@@ -49,13 +51,16 @@ The locked heat score is:
 
 Arrangement scores are: synchronous expansion 100, short stronger 75, short
 repair unconfirmed 65, conflict 50, short weak/long strong 40, short weaker
-25, and synchronous contraction 0.
+25, and synchronous contraction 0. The resulting `heat_score` is emitted by
+the classifier alongside the state fields.
 
 ## Evidence and confidence
 
-Every usable state carries evidence records with `metric`, `value`, `threshold`,
-`direction`, and `source_date`. At least three non-missing records are required
-before confidence is reported. The confidence formula is:
+Every row carries evidence records with `metric`, `value`, `threshold`,
+`direction`, `source_date`, and `supporting`. When available, raw MA20 and MA60
+breadth are included even for uncertain or conflicting rows. At least three
+non-missing records are required before confidence is reported. The confidence
+formula is:
 
 ```text
 0.35 * coverage_component
