@@ -197,8 +197,10 @@ def compare_markets(
         current = group.sort_values("universe", kind="mergesort").copy()
         for column, rank_column, _ in specs:
             current[rank_column] = _rank(current, column)
-        if "ma20_percentile_rank" in current:
-            current["percentile_rank_ma20"] = current["ma20_percentile_rank"]
+        if "percentile_rank_ma20" in current:
+            current["ma20_percentile_rank"] = current["percentile_rank_ma20"]
+        if "repair_speed_rank_5d" in current:
+            current["repair_rank_5d"] = current["repair_speed_rank_5d"]
         current["participation_mismatch"] = (current["return_rank_20d"] - current["breadth_rank_ma20"]).abs() >= 1
         current["coverage_status"] = current[coverage_column].map(lambda value: _coverage_status(value, block, warn)) if coverage_column else "unknown"
         label, evidence = _label_structure(current, specs)

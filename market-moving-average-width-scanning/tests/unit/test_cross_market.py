@@ -34,6 +34,17 @@ def test_return_and_breadth_rankings_are_independent() -> None:
     assert pair["ma20_breadth_spread"] == pytest.approx(-0.083)
 
 
+def test_legacy_rank_aliases_remain_available_alongside_new_names() -> None:
+    comparison, _ = compare_markets(cross_market_fixture())
+
+    assert "ma20_percentile_rank" in comparison
+    assert "percentile_rank_ma20" in comparison
+    assert comparison["ma20_percentile_rank"].equals(comparison["percentile_rank_ma20"])
+    assert "repair_rank_5d" in comparison
+    assert "repair_speed_rank_5d" in comparison
+    assert comparison["repair_rank_5d"].equals(comparison["repair_speed_rank_5d"])
+
+
 def test_structure_label_keeps_supporting_evidence() -> None:
     comparison, _ = compare_markets(cross_market_fixture())
     row = comparison.query("universe == 'hs300'").iloc[0]
