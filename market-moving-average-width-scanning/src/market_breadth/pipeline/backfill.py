@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date as date_type
 from pathlib import Path
+from collections.abc import Sequence
 
 import pandas as pd
 from io import StringIO
@@ -213,10 +214,14 @@ def run_backfill(
     start_date: str | None = None,
     end_date: str | None = None,
     output_root: Path | None = None,
+    *,
+    universes: Sequence[str] | None = None,
 ) -> PipelineResult:
     if start_date is None or end_date is None:
         end_date = end_date or date_type.today().isoformat()
         start_date = start_date or (pd.Timestamp(end_date) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
+    if pd.Timestamp(start_date) > pd.Timestamp(end_date):
+        raise ValueError("start date must not be after end date")
     warmup_rows = max(settings.ma_windows) + settings.percentile_window + max(settings.change_windows)
     calendar = gateway.trade_calendar(
         (pd.Timestamp(start_date) - pd.DateOffset(years=4)).strftime("%Y-%m-%d"), end_date
@@ -226,7 +231,7 @@ def run_backfill(
         raise ValueError("requested range contains no trading dates")
     fetch_start = trading_date_offset(calendar, requested_dates[0], -warmup_rows)
     inputs = fetch_and_normalize(gateway, fetch_start, requested_dates[-1], settings)
-    full_result = calculate_range(inputs, settings)
+    full_result = calculate_range(inputs, settings, universes=universes)
     _RESULT_CACHE.setdefault((id(gateway), id(settings)), []).append(full_result)
     if output_root is not None:
         persist_result(output_root, full_result, fetch_start, requested_dates[-1], settings)

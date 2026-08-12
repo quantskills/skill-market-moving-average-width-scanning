@@ -25,6 +25,13 @@ from market_breadth.storage.parquet import PRIMARY_KEYS, _normalized
 HISTORY_FILES = tuple(f"{name}.parquet" for name in PRIMARY_KEYS)
 LATEST_FILES = ("market_state.json", "report.md", "quality.json")
 PUBLICATION_TARGETS = ("latest", "history", "MANIFEST.json")
+OUTPUT_ARTIFACTS = {
+    "all": ("latest/market_state.json", "latest/report.md", "latest/quality.json", *[f"history/{name}" for name in HISTORY_FILES]),
+    "json": ("latest/market_state.json", "latest/quality.json"),
+    "markdown": ("latest/report.md",),
+    "parquet": tuple(f"history/{name}" for name in HISTORY_FILES),
+    "manifest": ("latest/market_state.json", "latest/report.md", "latest/quality.json", *[f"history/{name}" for name in HISTORY_FILES]),
+}
 
 
 def _sha256(path: Path) -> str:
@@ -170,10 +177,14 @@ def write_manifest_last(
     source_revision: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    output_mode: str = "all",
 ) -> None:
     root = source.parent
-    artifacts = [root / "latest" / name for name in LATEST_FILES]
-    artifacts += [root / "history" / name for name in HISTORY_FILES]
+    try:
+        relative_artifacts = OUTPUT_ARTIFACTS[output_mode]
+    except KeyError as exc:
+        raise DataContractError(f"unsupported output mode: {output_mode}") from exc
+    artifacts = [root / relative for relative in relative_artifacts]
     if not all(path.is_file() for path in artifacts):
         raise DataContractError("stage is missing expected publication files")
     payload = json.loads((root / "latest" / "market_state.json").read_text(encoding="utf-8"))
@@ -184,6 +195,7 @@ def write_manifest_last(
         "source_revision": source_revision or "source-v1",
         "start_date": start_date or payload["date"], "end_date": end_date or payload["date"],
         "command": "market-breadth publish", "validation_status": "pass",
+        "output_mode": output_mode,
         "files": {str(path.relative_to(root)): _sha256(path) for path in artifacts},
     }
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -197,7 +209,7 @@ def write_manifest_last(
         temporary.unlink(missing_ok=True)
 
 
-def publish_result(result: PipelineResult, production_root: Path) -> None:
+def publish_result(result: PipelineResult, production_root: Path, *, output_mode: str = "all") -> None:
     production_root.mkdir(parents=True, exist_ok=True)
     lock_path = production_root / ".publish.lock"
     with lock_path.open("a+") as lock_handle:
@@ -208,6 +220,13 @@ def publish_result(result: PipelineResult, production_root: Path) -> None:
         try:
             _snapshot_publication(production_root, backup)
             write_and_validate_stage(result, stage)
+            if output_mode not in OUTPUT_ARTIFACTS:
+                raise DataContractError(f"unsupported output mode: {output_mode}")
+            if output_mode not in {"all", "manifest"}:
+                keep = set(OUTPUT_ARTIFACTS[output_mode])
+                for relative in OUTPUT_ARTIFACTS["all"]:
+                    if relative not in keep:
+                        (stage / relative).unlink(missing_ok=True)
             replace_latest_files(stage / "latest", production_root / "latest")
             replace_history_files(stage / "history", production_root / "history")
             write_manifest_last(
@@ -215,6 +234,7 @@ def publish_result(result: PipelineResult, production_root: Path) -> None:
                 source_revision=result.source_revision,
                 start_date=result.start_date,
                 end_date=result.end_date,
+                output_mode=output_mode,
             )
         except Exception as exc:
             _restore_publication(production_root, backup)

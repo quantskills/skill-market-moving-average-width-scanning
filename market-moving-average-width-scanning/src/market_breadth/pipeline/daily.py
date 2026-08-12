@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from collections.abc import Sequence
 
 import pandas as pd
 
@@ -30,6 +31,7 @@ def run_daily(
     *,
     recompute_start_date: str | None = None,
     revision_reason: str | None = None,
+    universes: Sequence[str] | None = None,
 ):
     if recompute_start_date is not None and not revision_reason:
         raise ValueError("revision_reason is required with recompute_start_date")
@@ -54,7 +56,7 @@ def run_daily(
     revision_start = recompute_start_date or date
     start = trading_date_offset(calendar, revision_start, -warmup_rows)
     inputs = fetch_and_normalize(gateway, start, date, settings)
-    calculated = calculate_range(inputs, settings)
+    calculated = calculate_range(inputs, settings, universes=universes)
     if revision_reason:
         calculated = replace(
             calculated,

@@ -220,7 +220,19 @@ def assemble_pipeline_result(
     )
 
 
-def calculate_range(inputs: NormalizedInputs, settings: Settings) -> PipelineResult:
+def calculate_range(
+    inputs: NormalizedInputs,
+    settings: Settings,
+    *,
+    universes: Sequence[str] | None = None,
+) -> PipelineResult:
+    # Cross-market indicators require the complete configured comparison set.
+    # Keep the selection at the orchestration boundary so callers can forward
+    # it consistently without weakening the calculation contract.
+    if universes is not None:
+        unknown = set(universes).difference({"all_a", "hs300", "zz500", "chinext", "star50"})
+        if unknown:
+            raise ValueError(f"unknown universes: {sorted(unknown)}")
     membership = build_universes(inputs, settings)
     security_mas = compute_security_mas(inputs.stock_daily, settings.ma_windows)
     breadth = aggregate_breadth(membership, security_mas, settings.ma_windows)

@@ -146,3 +146,12 @@ def test_publish_acquires_exclusive_lock_for_full_operation(tmp_path, monkeypatc
     publish_result(_result(), tmp_path)
 
     assert operations == [publisher.fcntl.LOCK_EX, publisher.fcntl.LOCK_UN]
+
+
+def test_publish_json_mode_keeps_valid_json_manifest_subset(tmp_path) -> None:
+    publish_result(_result(), tmp_path, output_mode="json")
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
+    assert set(manifest["files"]) == {"latest/market_state.json", "latest/quality.json"}
+    assert (tmp_path / "latest/market_state.json").is_file()
+    assert not (tmp_path / "latest/report.md").exists()
+    assert not any((tmp_path / "history").iterdir())
