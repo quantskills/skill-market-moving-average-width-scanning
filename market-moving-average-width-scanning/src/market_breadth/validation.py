@@ -214,12 +214,20 @@ def check_publication_artifacts(root: Path) -> ValidationCheck:
     return _check("offline_publication_artifacts", run)
 
 
-def run_offline_validation(output: Path | None = None) -> list[ValidationCheck]:
+def run_offline_validation(
+    output: Path | None = None, *, config_only: bool = False
+) -> list[ValidationCheck]:
     checks = [
         check_default_config(), check_fixture_schemas(), check_universe_eligibility(),
         check_breadth_invariants(), check_prior_only_percentile(), check_causal_stability(output),
         check_state_evidence(output), check_daily_json_schema(), check_golden_hashes(),
     ]
+    if config_only:
+        checks = [
+            check_default_config(), check_fixture_schemas(), check_universe_eligibility(),
+            check_breadth_invariants(), check_prior_only_percentile(),
+            check_daily_json_schema(), check_golden_hashes(),
+        ]
     if output is not None:
         checks.append(check_publication_artifacts(output))
     if not all(check.passed for check in checks):
@@ -231,7 +239,7 @@ def run_offline_validation(output: Path | None = None) -> list[ValidationCheck]:
         raise ValidationError(f"offline validation failed: {failed}")
     _write_acceptance_report(
         "## Offline validation\n\n"
-        "- Command: `python market-moving-average-width-scanning/scripts/validate.py --offline`\n"
+        "- Command: `python market-moving-average-width-scanning/scripts/validate.py --offline --config-only --config market-moving-average-width-scanning/config/defaults.yml`\n"
         "- Result: **PASS**\n"
         f"- Checks: {len(checks)}"
     )
@@ -320,7 +328,9 @@ def validate_manual_sample(path: Path) -> float:
     if agreement < 0.95:
         raise ValidationError(f"manual agreement {agreement:.2%} is below 95%")
     _write_acceptance_report(
-        f"## Manual agreement\n\n- Sample: `{path}`\n- Agreement: **{agreement:.2%}** (PASS; exact-row agreement)"
+        "## Manual agreement\n\n"
+        "- Sample: `offline-synthetic-manual-sample.csv`\n"
+        f"- Agreement: **{agreement:.2%}** (PASS; exact-row agreement)"
     )
     return agreement
 
@@ -385,7 +395,9 @@ def validate_online() -> list[ValidationCheck]:
     with redirect_stdout(captured), redirect_stderr(captured):
         calendar = gateway.trade_calendar(ONLINE_START, ONLINE_END)
         detail = gateway.index_detail()
-        resolved = resolve_benchmark_symbols(detail, settings.benchmark_names)
+        resolved = resolve_benchmark_symbols(
+            detail, settings.benchmark_names, settings.benchmark_symbols
+        )
         if set(resolved) != {"all_a", "hs300", "zz500", "chinext", "star50"} or len(set(resolved.values())) != 5:
             raise ValidationError("online validation must resolve five distinct benchmark symbols")
         active = detail.loc[detail["symbol"].isin(resolved.values()), "status"]

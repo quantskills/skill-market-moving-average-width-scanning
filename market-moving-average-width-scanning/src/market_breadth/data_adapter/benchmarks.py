@@ -15,10 +15,19 @@ _PREFERRED_SYMBOLS = {
     "科创50": "000688.SH",
 }
 
+CANONICAL_BENCHMARK_SYMBOLS = {
+    "all_a": "000985.CSI",
+    "hs300": "000300.SH",
+    "zz500": "000905.SH",
+    "chinext": "399006.SZ",
+    "star50": "000688.SH",
+}
+
 
 def resolve_benchmark_symbols(
     index_detail: pd.DataFrame,
     benchmark_names: dict[str, str],
+    benchmark_symbols: dict[str, str] | None = None,
 ) -> dict[str, str]:
     if not isinstance(index_detail, pd.DataFrame):
         raise DataContractError("benchmark index detail must be a DataFrame")
@@ -33,7 +42,7 @@ def resolve_benchmark_symbols(
     resolved: dict[str, str] = {}
     for universe, name in benchmark_names.items():
         matches = active.loc[active["name"].eq(name), "symbol"].drop_duplicates()
-        preferred = _PREFERRED_SYMBOLS.get(name)
+        preferred = (benchmark_symbols or {}).get(universe) or _PREFERRED_SYMBOLS.get(name)
         if len(matches) > 1 and preferred in set(matches):
             matches = pd.Series([preferred])
         if len(matches) != 1:
@@ -44,4 +53,4 @@ def resolve_benchmark_symbols(
     return resolved
 
 
-__all__ = ["resolve_benchmark_symbols"]
+__all__ = ["CANONICAL_BENCHMARK_SYMBOLS", "resolve_benchmark_symbols"]

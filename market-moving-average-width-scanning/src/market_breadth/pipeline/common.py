@@ -294,7 +294,9 @@ def calculate_range(
     breadth = aggregate_breadth(membership, security_mas, settings.ma_windows)
     # Resolve benchmark symbols here, then pass a normalized benchmark-index table
     # into the pure indicator stage.
-    symbols = resolve_benchmark_symbols(inputs.index_detail, settings.benchmark_names)
+    symbols = resolve_benchmark_symbols(
+        inputs.index_detail, settings.benchmark_names, settings.benchmark_symbols
+    )
     index_daily = inputs.index_daily.copy()
     index_daily["benchmark_index"] = index_daily["symbol"].map({v: k for k, v in symbols.items()})
     index_daily = index_daily.dropna(subset=["benchmark_index"])

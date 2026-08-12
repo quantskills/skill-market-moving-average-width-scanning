@@ -60,7 +60,9 @@ def fetch_and_normalize(
     symbols = sorted({str(symbol) for frame in trade_lists.values() for symbol in frame["symbol"]})
     stock_detail = gateway.stock_detail(symbols)
     index_detail = gateway.index_detail()
-    benchmark_symbols = resolve_benchmark_symbols(index_detail, settings.benchmark_names)
+    benchmark_symbols = resolve_benchmark_symbols(
+        index_detail, settings.benchmark_names, settings.benchmark_symbols
+    )
     index_weights = {
         universe: gateway.index_weights(symbol, start_date, end_date)
         for universe, symbol in benchmark_symbols.items()

@@ -20,7 +20,7 @@ structure, and causal peak evidence into auditable daily artifacts.
 
 The five supported universes are `all_a`, `hs300`, `zz500`, `chinext`, and
 `star50`. Their configured benchmark indices are, respectively, CSI All Share
-(`000001.SH`), CSI 300 (`000300.SH`), CSI 500 (`000905.SH`), ChiNext (`399006.SZ`),
+(`000985.CSI`), CSI 300 (`000300.SH`), CSI 500 (`000905.SH`), ChiNext (`399006.SZ`),
 and STAR 50 (`000688.SH`). Membership is point-in-time: all-A membership uses
 trade-list, listing-age, suspension, risk-warning, and active-date checks;
 index membership uses the latest historical weight snapshot on or before the
@@ -38,7 +38,8 @@ days, 1% arrangement tolerance, 20-day peak lookback, and a 5% peak drop.
 Use `config/defaults.yml` or an explicit YAML file. Required fields are
 `rule_version`, `data_version`, `price_mode`, `ma_windows`,
 `percentile_window`, `change_windows`, `min_listing_days`, `coverage`, `state`,
-`peak`, and exactly five `benchmark_names`. `price_mode` must be `unadjusted`.
+`peak`, exactly five `benchmark_names`, and the canonical `benchmark_symbols`
+mapping. `price_mode` must be `unadjusted`.
 Credentials are process-environment inputs to the gateway only; never put them
 in arguments, configuration committed to the repository, logs, or results.
 

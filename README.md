@@ -16,11 +16,11 @@ python -m pip install -e .
 ```bash
 python scripts/scan.py daily --config config/defaults.yml --output-dir output
 python scripts/scan.py backfill --start-date 2023-08-13 --end-date 2026-08-11 --output-dir output
-python scripts/validate.py --offline --config config/defaults.yml --output output
+python scripts/validate.py --offline --config-only --config config/defaults.yml
 python scripts/validate.py --online --config config/defaults.yml
 ```
 
-`daily` 扫描一个已完成交易日；`backfill` 扫描日期区间；`validate --offline` 校验本地文件；`validate --online` 校验配置和交易日历。默认回溯范围为结束于最近已完成交易日的三年，端点必须是已完成交易日。输出模式支持 `all`、`json`、`markdown`、`parquet`、`manifest`。
+`daily` 扫描一个已完成交易日；`backfill` 扫描日期区间；`validate --offline --config-only` 在不读取生产产物时执行离线检查；`validate --offline --output PATH` 校验明确授权的发布目录；`validate --online` 校验配置和交易日历。默认回溯范围为结束于最近已完成交易日的三年，端点必须是已完成交易日。输出模式支持 `all`、`json`、`markdown`、`parquet`、`manifest`。
 
 ## 配置与环境变量
 

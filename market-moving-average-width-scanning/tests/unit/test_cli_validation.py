@@ -329,6 +329,14 @@ def test_offline_without_output_rejects_missing_production_target() -> None:
     assert cli.main_validate(["--offline"]) == cli.EXIT_VALIDATION
 
 
+def test_offline_config_only_mode_does_not_require_production_artifacts(capsys) -> None:
+    assert cli.main_validate([
+        "--offline", "--config", "market-moving-average-width-scanning/config/defaults.yml",
+        "--config-only",
+    ]) == cli.EXIT_SUCCESS
+    assert "offline validation: PASS" in capsys.readouterr().out
+
+
 def test_offline_output_path_validates_publication_artifacts(tmp_path, capsys) -> None:
     output = tmp_path / "malformed-publication"
     output.mkdir()

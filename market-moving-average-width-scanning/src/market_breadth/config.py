@@ -5,6 +5,7 @@ import yaml
 
 from .errors import ConfigurationError
 from .models import Settings, Universe, _ImmutableDict
+from .data_adapter.benchmarks import CANONICAL_BENCHMARK_SYMBOLS
 
 
 _REQUIRED_KEYS = (
@@ -19,6 +20,7 @@ _REQUIRED_KEYS = (
     "state",
     "peak",
     "benchmark_names",
+    "benchmark_symbols",
 )
 
 
@@ -111,6 +113,10 @@ def load_settings(path: Path) -> Settings:
     ) or set(benchmark_names) != required_benchmark_names:
         raise ValueError("benchmark_names must contain exactly the five Universe keys")
 
+    benchmark_symbols = data["benchmark_symbols"]
+    if benchmark_symbols != CANONICAL_BENCHMARK_SYMBOLS:
+        raise ValueError("benchmark_symbols must match the canonical five-symbol mapping")
+
     return Settings(
         rule_version=data["rule_version"],
         data_version=data["data_version"],
@@ -129,4 +135,5 @@ def load_settings(path: Path) -> Settings:
         peak_min_drop=peak_min_drop,
         benchmark_names=_ImmutableDict(benchmark_names),
         source_revision=data.get("source_revision", "source-v1"),
+        benchmark_symbols=_ImmutableDict(benchmark_symbols),
     )

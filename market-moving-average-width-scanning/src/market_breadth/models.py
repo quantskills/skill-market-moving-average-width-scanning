@@ -49,3 +49,4 @@ class Settings:
     peak_min_drop: float
     benchmark_names: dict[str, str]
     source_revision: str = "source-v1"
+    benchmark_symbols: dict[str, str] | None = None

@@ -110,6 +110,10 @@ def build_validate_parser() -> argparse.ArgumentParser:
     modes.add_argument("--manual-sample", type=Path, metavar="INPUT_CSV")
     parser.add_argument("--config", type=Path, default=None, metavar="PATH")
     parser.add_argument("--output", type=Path, default=None, metavar="DIR")
+    parser.add_argument(
+        "--config-only", action="store_true",
+        help="run offline checks that need no production artifacts",
+    )
     parser.add_argument("--daily-output", type=Path)
     parser.add_argument("--latest-days", type=int, default=20)
     parser.add_argument("--sample-size", type=int, default=20)
@@ -192,7 +196,10 @@ def _sha256(path: Path) -> str:
 
 def validate_offline_output(root: Path) -> dict[str, object]:
     root = _checked_directory(root, "output")
-    allowed_root_entries = {"MANIFEST.json", ".publish.lock", "latest", "history"}
+    allowed_root_entries = {
+        "MANIFEST.json", "MANIFEST.example.json", "SKILL.md", ".publish.lock",
+        ".validation", "latest", "history", "validation",
+    }
     unexpected_root_entries = (
         sorted(path.name for path in root.iterdir() if path.name not in allowed_root_entries)
         if root.exists()
@@ -218,6 +225,21 @@ def validate_offline_output(root: Path) -> dict[str, object]:
                     raise ValueError(
                         f"filesystem artifact set contains unexpected entry: {path.relative_to(root)}"
                     )
+    validation = root / "validation"
+    if validation.is_symlink() or validation.exists() and not validation.is_dir():
+        raise ValueError("validation must be a regular directory")
+    if validation.is_dir():
+        allowed_validation = {".gitkeep", "ANALYSIS_REPORT.md", "manual_sample.csv"}
+        for path in validation.iterdir():
+            if path.is_symlink() or not path.is_file() or path.name not in allowed_validation:
+                raise ValueError(f"validation contains unexpected entry: {path.name}")
+    marker_dir = root / ".validation"
+    if marker_dir.is_symlink() or marker_dir.exists() and not marker_dir.is_dir():
+        raise ValueError(".validation must be a regular directory")
+    if marker_dir.is_dir():
+        for path in marker_dir.iterdir():
+            if path.is_symlink() or not path.is_file() or path.name != "offline.pass":
+                raise ValueError(f".validation contains unexpected entry: {path.name}")
     manifest_path = root / "MANIFEST.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("manifest is missing")
@@ -246,7 +268,7 @@ def validate_offline_output(root: Path) -> dict[str, object]:
             actual_files.update(
                 str(path.relative_to(root))
                 for path in directory.rglob("*")
-                if path.is_file()
+                if path.is_file() and path.name != ".gitkeep"
             )
     unexpected_files = sorted(actual_files - expected_by_mode[mode])
     missing_files = sorted(expected_by_mode[mode] - actual_files)
@@ -481,7 +503,7 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
         _load_settings(args.config)
         if args.offline:
             from market_breadth.validation import run_offline_validation
-            checks = run_offline_validation(args.output)
+            checks = run_offline_validation(args.output, config_only=args.config_only)
             print("offline validation: PASS")
             for check in checks:
                 print(f"  {check.name}: {check.message}")

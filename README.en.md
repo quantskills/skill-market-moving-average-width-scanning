@@ -16,11 +16,11 @@ The default configuration is `config/defaults.yml`. Gateway credentials are proc
 ```bash
 python scripts/scan.py daily --config config/defaults.yml --output-dir output
 python scripts/scan.py backfill --start-date 2023-08-13 --end-date 2026-08-11 --output-dir output
-python scripts/validate.py --offline --config config/defaults.yml --output output
+python scripts/validate.py --offline --config-only --config config/defaults.yml
 python scripts/validate.py --online --config config/defaults.yml
 ```
 
-`daily` scans one completed trading date; `backfill` scans a completed-date range; `validate --offline` checks local artifacts; `validate --online` checks configuration and calendar access. The default range is three years ending on the latest completed trading day. Output modes are `all`, `json`, `markdown`, `parquet`, and `manifest`.
+`daily` scans one completed trading date; `backfill` scans a completed-date range; `validate --offline --config-only` performs offline checks without production artifacts; `validate --offline --output PATH` validates a separately authorized publication; `validate --online` checks configuration and calendar access. The default range is three years ending on the latest completed trading day. Output modes are `all`, `json`, `markdown`, `parquet`, and `manifest`.
 
 ## Configuration and outputs
 

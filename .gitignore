@@ -15,3 +15,5 @@ market-moving-average-width-scanning/.cache/
 !market-moving-average-width-scanning-production/latest/.gitkeep
 !market-moving-average-width-scanning-production/history/.gitkeep
 !market-moving-average-width-scanning-production/validation/.gitkeep
+!market-moving-average-width-scanning-production/validation/ANALYSIS_REPORT.md
+!market-moving-average-width-scanning-production/validation/manual_sample.csv

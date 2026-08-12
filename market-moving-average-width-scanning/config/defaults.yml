@@ -22,3 +22,9 @@ benchmark_names:
   zz500: 中证500
   chinext: 创业板指
   star50: 科创50
+benchmark_symbols:
+  all_a: 000985.CSI
+  hs300: 000300.SH
+  zz500: 000905.SH
+  chinext: 399006.SZ
+  star50: 000688.SH

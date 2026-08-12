@@ -1,6 +1,7 @@
 # Production lookup contract
 
-Production agents must read only validated precomputed artifacts. Read
+Production agents must read only validated precomputed artifacts. The committed
+repository state is manifest-only and contains no result data. Read
 `latest/market_state.json`, `latest/report.md`, `latest/quality.json`, and
 `MANIFEST.json`; use `history/` Parquet only for historical questions. Do not
 recompute during lookup, call the data gateway, or manufacture missing values.
@@ -22,3 +23,6 @@ whether it came from `latest` or history, and include: “Research and education
 only; not investment advice.” Production publication is not an official
 endorsement. Credentials are prohibited, promises/uncertain asynchronous
 returns are prohibited, and recomputation during result lookup is prohibited.
+
+`validation/ANALYSIS_REPORT.md` and `validation/manual_sample.csv` are
+synthetic/offline acceptance evidence only; they are not production results.

@@ -15,16 +15,11 @@ from .normalize import (
     normalize_index_daily,
     normalize_passthrough,
 )
+from .benchmarks import CANONICAL_BENCHMARK_SYMBOLS
 from .retry import _call_with_retry, date_chunks, sdk_date, symbol_batches
 
 
-benchmark_symbols = {
-    "all_a": "000985.CSI",
-    "hs300": "000300.SH",
-    "zz500": "000905.SH",
-    "chinext": "399006.SZ",
-    "star50": "000688.SH",
-}
+benchmark_symbols = CANONICAL_BENCHMARK_SYMBOLS.copy()
 
 
 def credentials_from_env() -> tuple[str, str]:
