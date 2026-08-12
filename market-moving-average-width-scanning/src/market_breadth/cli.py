@@ -193,6 +193,8 @@ def validate_offline_output(root: Path) -> dict[str, object]:
         directory = root / name
         if directory.is_symlink() or directory.exists() and not directory.is_dir():
             raise ValueError(f"{name} must be a regular directory")
+        if directory.is_dir() and any(path.is_symlink() for path in directory.rglob("*")):
+            raise ValueError(f"{name} contains a symlink")
     manifest_path = root / "MANIFEST.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("manifest is missing")
@@ -204,6 +206,16 @@ def validate_offline_output(root: Path) -> dict[str, object]:
     manifest_only = manifest.get("output_mode") == "manifest"
     if not isinstance(files, dict) or (not files and not manifest_only) or manifest.get("validation_status") != "pass":
         raise ValueError("manifest files must be a non-empty mapping")
+    expected_by_mode = {
+        "all": {"latest/market_state.json", "latest/report.md", "latest/quality.json", *{f"history/{name}" for name in ("universe_membership.parquet", "breadth.parquet", "derived_indicators.parquet", "market_states.parquet", "index_comparison.parquet", "pairwise_spreads.parquet")}},
+        "json": {"latest/market_state.json", "latest/quality.json"},
+        "markdown": {"latest/report.md"},
+        "parquet": {f"history/{name}" for name in ("universe_membership.parquet", "breadth.parquet", "derived_indicators.parquet", "market_states.parquet", "index_comparison.parquet", "pairwise_spreads.parquet")},
+        "manifest": set(),
+    }
+    mode = manifest.get("output_mode")
+    if mode not in expected_by_mode or set(files) != expected_by_mode[mode]:
+        raise ValueError("manifest artifact set does not match output mode")
     allowed = {
         "latest/market_state.json", "latest/report.md", "latest/quality.json",
         "history/universe_membership.parquet", "history/breadth.parquet",
@@ -312,17 +324,20 @@ def validate_consistency(backfill: Path, daily_output: Path, *, latest_days: int
     for root in (backfill, daily_output):
         for name in ("latest", "history"):
             directory = root / name
-            if directory.is_symlink():
-                raise ValueError(f"consistency {name} directory is symlinked")
+            if directory.is_symlink() or directory.is_dir() and any(path.is_symlink() for path in directory.rglob("*")):
+                raise ValueError(f"consistency {name} directory contains symlink")
     tables = ("universe_membership", "breadth", "derived_indicators", "market_states", "index_comparison", "pairwise_spreads")
     paths = {}
+    missing_tables = []
     for table in tables:
         left = backfill / "history" / f"{table}.parquet"
         right = daily_output / "history" / f"{table}.parquet"
         if left.is_file() and right.is_file():
             paths[table] = (left, right)
-    if not paths:
-        raise ValueError("consistency artifacts are missing")
+        else:
+            missing_tables.append(table)
+    if missing_tables:
+        raise ValueError(f"consistency missing table(s): {', '.join(missing_tables)}")
     breadth_left = _canonical_history(paths["breadth"][0]) if "breadth" in paths else _canonical_history(next(iter(paths.values()))[0])
     dates = sorted(breadth_left["date"].unique())[-latest_days:]
     if len(dates) < latest_days:
@@ -348,6 +363,17 @@ def _load_settings(path: Path | None):
         raise ConfigurationError("configuration is malformed") from exc
 
 
+def normalize_backfill_start(anniversary: str, end_date: str, calendar: pd.DataFrame) -> str:
+    parsed = pd.to_datetime(calendar["date"], errors="coerce")
+    if parsed.isna().any():
+        raise ValueError("calendar contains invalid dates")
+    trading = pd.to_numeric(calendar["is_trading_day"], errors="coerce").eq(1) if "is_trading_day" in calendar else pd.Series(True, index=calendar.index)
+    candidates = parsed.loc[trading & parsed.dt.strftime("%Y-%m-%d").le(anniversary) & parsed.dt.strftime("%Y-%m-%d").lt(end_date)]
+    if candidates.empty:
+        raise ValueError("calendar has no completed trading day on or before anniversary")
+    return candidates.max().strftime("%Y-%m-%d")
+
+
 def _scan_args(args, gateway, settings):
     from market_breadth.pipeline.backfill import run_backfill
     from market_breadth.pipeline.daily import run_daily
@@ -356,8 +382,10 @@ def _scan_args(args, gateway, settings):
     output = _checked_directory(args.output_dir, "output") if args.output_dir else None
     if args.command == "backfill":
         end = args.end_date or resolve_completed_trading_date(gateway)
-        start = args.start_date or (pd.Timestamp(end) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
-        calendar = gateway.trade_calendar(start, end)
+        anniversary = (pd.Timestamp(end) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
+        requested_start = args.start_date or anniversary
+        calendar = gateway.trade_calendar(requested_start, end)
+        start = args.start_date or normalize_backfill_start(anniversary, end, calendar)
         validate_requested_range(start, end, calendar)
         result = run_backfill(
             gateway, replace(settings, percentile_window=args.percentile_window), start, end, output,
@@ -383,6 +411,8 @@ def main_scan(argv: Sequence[str] | None = None) -> int:
         from market_breadth.data_adapter.panda import PandaDataGateway
         _scan_args(args, PandaDataGateway.from_environment(), _load_settings(args.config))
         return EXIT_SUCCESS
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_OPERATIONAL
     except (argparse.ArgumentError, ValueError, DataContractError, InsufficientCoverageError) as exc:
         print(f"validation error: {exc}")
         return EXIT_VALIDATION
@@ -407,6 +437,8 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
             from market_breadth.data_adapter.panda import PandaDataGateway
             resolve_completed_trading_date(PandaDataGateway.from_environment())
         return EXIT_SUCCESS
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_OPERATIONAL
     except (ValueError, DataContractError, jsonschema.ValidationError, OSError, UnicodeDecodeError) as exc:
         print(f"validation error: {exc}")
         return EXIT_VALIDATION
@@ -419,6 +451,6 @@ __all__ = [
     "EXIT_OPERATIONAL", "EXIT_SUCCESS", "EXIT_VALIDATION", "OUTPUT_MODES", "UNIVERSES",
     "MANUAL_SAMPLE_COLUMNS", "prepare_manual_sample", "validate_consistency", "validate_manual_sample",
     "build_scan_parser", "build_validate_parser", "iso_date", "main_scan", "main_validate",
-    "parse_universes", "resolve_completed_trading_date", "validate_offline_output",
-    "validate_requested_range",
+    "parse_universes", "normalize_backfill_start", "resolve_completed_trading_date",
+    "validate_offline_output", "validate_requested_range",
 ]

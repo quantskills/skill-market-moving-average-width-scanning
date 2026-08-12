@@ -122,6 +122,12 @@ def test_cache_legacy_aliases_round_trip_through_canonical_envelope(tmp_path) ->
     assert read_cache(tmp_path, "pipeline_result", params, "data-v1", **aliases) == {"rows": [1]}
 
 
+def test_cache_key_changes_with_universe_scope() -> None:
+    base = {"kind": "historical", "universes": ["all_a", "hs300"]}
+    other = {"kind": "historical", "universes": ["all_a"]}
+    assert cache_key("pipeline_result", base, "data-v1") != cache_key("pipeline_result", other, "data-v1")
+
+
 def test_trading_date_offset_requires_warmup_history() -> None:
     calendar = pd.DataFrame({"date": ["2026-01-02", "2026-01-05"]})
     with pytest.raises(InsufficientCoverageError):

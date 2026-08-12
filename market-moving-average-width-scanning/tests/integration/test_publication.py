@@ -178,3 +178,14 @@ def test_manifest_mode_publishes_manifest_only(tmp_path) -> None:
     assert manifest["output_mode"] == "manifest"
     assert manifest["files"] == {}
     assert not any((tmp_path / "latest").iterdir())
+
+
+def test_manifest_mode_has_no_unexpected_artifact_set(tmp_path) -> None:
+    publish_result(_result(), tmp_path, output_mode="json")
+    (tmp_path / "latest" / "report.md").write_text("unexpected", encoding="utf-8")
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
+    manifest["files"]["latest/report.md"] = publisher._sha256(tmp_path / "latest/report.md")
+    (tmp_path / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="artifact set"):
+        from market_breadth.cli import validate_offline_output
+        validate_offline_output(tmp_path)

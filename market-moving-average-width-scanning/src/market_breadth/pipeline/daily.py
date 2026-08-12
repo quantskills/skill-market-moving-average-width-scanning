@@ -40,13 +40,13 @@ def run_daily(
         raise ValueError("revision_reason is required with recompute_start_date")
     if recompute_start_date is None:
         if output_root is not None:
-            persisted = load_persisted_result(output_root, settings)
+            persisted = load_persisted_result(output_root, settings, universes=universes)
             if persisted is not None:
                 cached, _ = persisted
                 cached_dates = set(pd.to_datetime(cached.breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d"))
                 if date in cached_dates:
                     return slice_result_dates(selected(cached), {date})
-        cached = cached_result_for_date(gateway, settings, date)
+        cached = cached_result_for_date(gateway, settings, date, universes)
         if cached is not None:
             return slice_result_dates(selected(cached), {date})
     warmup_rows = max(settings.ma_windows) + settings.percentile_window + max(settings.change_windows)
@@ -67,12 +67,13 @@ def run_daily(
             quality=calculated.quality.assign(revision_reason=revision_reason),
         )
     if output_root is not None:
-        persisted = load_persisted_result(output_root, settings)
+        persisted = load_persisted_result(output_root, settings, universes=universes)
+        scoped_calculated = selected(calculated)
         if persisted is not None:
-            result = merge_results(persisted[0], calculated)
+            result = merge_results(persisted[0], scoped_calculated)
         else:
-            result = calculated
-        persist_result(output_root, result, start, date, settings)
+            result = scoped_calculated
+        persist_result(output_root, result, start, date, settings, universes=universes)
         return slice_result_dates(selected(result), {date})
     return slice_result_dates(selected(calculated), {date})
 

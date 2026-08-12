@@ -173,6 +173,37 @@ def test_consistency_validation_detects_breadth_mismatch(tmp_path) -> None:
         cli.validate_consistency(backfill, daily, latest_days=2)
 
 
+def test_consistency_validation_rejects_missing_table(tmp_path) -> None:
+    backfill = tmp_path / "backfill"
+    daily = tmp_path / "daily"
+    for root in (backfill, daily):
+        (root / "history").mkdir(parents=True)
+    frame = pd.DataFrame({"date": ["2026-08-10", "2026-08-11"], "universe": ["all_a", "all_a"], "ma_window": [20, 20], "breadth": [0.5, 0.6]})
+    frame.to_parquet(backfill / "history/breadth.parquet", index=False)
+    with pytest.raises(ValueError, match="missing table"):
+        cli.validate_consistency(backfill, daily, latest_days=2)
+
+
+def test_public_main_validate_returns_argparse_code() -> None:
+    assert cli.main_validate(["--offline", "--not-an-option"]) == 2
+
+
+def test_public_main_scan_returns_argparse_code() -> None:
+    assert cli.main_scan(["daily", "--not-an-option"]) == 2
+
+
+def test_offline_without_output_still_checks_config() -> None:
+    assert cli.main_validate(["--offline"]) == cli.EXIT_SUCCESS
+
+
+def test_backfill_anniversary_start_normalizes_to_completed_calendar_date() -> None:
+    calendar = pd.DataFrame({
+        "date": ["2023-08-11", "2023-08-12", "2023-08-13", "2023-08-14"],
+        "is_trading_day": [1, 0, 0, 1],
+    })
+    assert cli.normalize_backfill_start("2023-08-13", "2023-08-14", calendar) == "2023-08-11"
+
+
 def test_offline_validation_rejects_symlink_publication_directories(tmp_path) -> None:
     output = tmp_path / "output"
     output.mkdir()
@@ -180,4 +211,16 @@ def test_offline_validation_rejects_symlink_publication_directories(tmp_path) ->
     target.mkdir()
     (output / "latest").symlink_to(target, target_is_directory=True)
     with pytest.raises(ValueError, match="latest"):
+        cli.validate_offline_output(output)
+
+
+def test_offline_validation_rejects_recursive_symlink(tmp_path) -> None:
+    output = tmp_path / "output"
+    output.mkdir()
+    latest = output / "latest"
+    latest.mkdir()
+    target = tmp_path / "target.txt"
+    target.write_text("x", encoding="utf-8")
+    (latest / "nested-link").symlink_to(target)
+    with pytest.raises(ValueError, match="symlink"):
         cli.validate_offline_output(output)

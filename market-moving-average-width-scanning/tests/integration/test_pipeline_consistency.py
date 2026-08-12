@@ -150,7 +150,7 @@ def test_daily_cache_reuse_filters_requested_universes(fake_gateway, settings, t
     replacement = FakeGateway()
     got = run_daily(replacement, settings, "2026-03-31", output_root, universes=("hs300",))
     assert set(got.breadth["universe"]) == {"hs300"}
-    assert not replacement.calls
+    assert replacement.calls
 
 
 def test_daily_fetches_incremental_tail_with_warmup(fake_gateway, settings, tmp_path) -> None:

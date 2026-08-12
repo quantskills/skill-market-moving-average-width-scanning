@@ -22,7 +22,16 @@ from market_breadth.pipeline.common import (
 from market_breadth.storage.cache import validate_cache, write_cache
 
 
-_RESULT_CACHE: dict[tuple[int, int], list[PipelineResult]] = {}
+_RESULT_CACHE: dict[tuple[int, int, tuple[str, ...]], list[PipelineResult]] = {}
+ALL_UNIVERSES = ("all_a", "hs300", "zz500", "chinext", "star50")
+
+
+def _universe_scope(universes: Sequence[str] | None) -> tuple[str, ...]:
+    return tuple(sorted(set(universes or ALL_UNIVERSES)))
+
+
+def _cache_params(universes: Sequence[str] | None) -> dict[str, object]:
+    return {"kind": "historical", "universes": list(_universe_scope(universes))}
 
 
 def trading_dates_between(calendar: pd.DataFrame, start_date: str, end_date: str) -> list[str]:
@@ -136,7 +145,7 @@ def _cache_contract(settings: Settings) -> dict[str, str]:
     }
 
 
-def load_persisted_result(root: Path, settings: Settings) -> tuple[PipelineResult, dict[str, object]] | None:
+def load_persisted_result(root: Path, settings: Settings, *, universes: Sequence[str] | None = None) -> tuple[PipelineResult, dict[str, object]] | None:
     entries = root / "entries"
     if not entries.exists():
         return None
@@ -149,7 +158,7 @@ def load_persisted_result(root: Path, settings: Settings) -> tuple[PipelineResul
             continue
         try:
             valid = validate_cache(
-                envelope, "pipeline_result", {"kind": "historical"}, settings.data_version,
+                envelope, "pipeline_result", _cache_params(universes), settings.data_version,
                 rule_revision=contract["rule_revision"], data_revision=contract["data_revision"],
                 source_revision=contract["source_revision"], require_date_range=True,
                 infer_date_range=True,
@@ -174,10 +183,13 @@ def load_persisted_result(root: Path, settings: Settings) -> tuple[PipelineResul
     return result, envelope
 
 
-def persist_result(root: Path, result: PipelineResult, date_start: str, date_end: str, settings: Settings) -> Path:
+def persist_result(
+    root: Path, result: PipelineResult, date_start: str, date_end: str, settings: Settings,
+    *, universes: Sequence[str] | None = None,
+) -> Path:
     contract = _cache_contract(settings)
     return write_cache(
-        root, "pipeline_result", {"kind": "historical"}, settings.data_version,
+        root, "pipeline_result", _cache_params(universes), settings.data_version,
         result_to_cache_payload(result), date_start=date_start, date_end=date_end,
         **contract, metadata={"revision_reason": result.revision_reason},
     )
@@ -232,14 +244,17 @@ def run_backfill(
     fetch_start = trading_date_offset(calendar, requested_dates[0], -warmup_rows)
     inputs = fetch_and_normalize(gateway, fetch_start, requested_dates[-1], settings)
     full_result = calculate_range(inputs, settings, universes=universes)
-    _RESULT_CACHE.setdefault((id(gateway), id(settings)), []).append(full_result)
+    _RESULT_CACHE.setdefault((id(gateway), id(settings), _universe_scope(universes)), []).append(full_result)
     if output_root is not None:
-        persist_result(output_root, full_result, fetch_start, requested_dates[-1], settings)
+        persist_result(output_root, full_result, fetch_start, requested_dates[-1], settings, universes=universes)
     return slice_result_dates(full_result, set(requested_dates))
 
 
-def cached_result_for_date(gateway: MarketDataGateway, settings: Settings, date: str) -> PipelineResult | None:
-    for result in reversed(_RESULT_CACHE.get((id(gateway), id(settings)), [])):
+def cached_result_for_date(
+    gateway: MarketDataGateway, settings: Settings, date: str,
+    universes: Sequence[str] | None = None,
+) -> PipelineResult | None:
+    for result in reversed(_RESULT_CACHE.get((id(gateway), id(settings), _universe_scope(universes)), [])):
         if date in set(pd.to_datetime(result.breadth["date"]).dt.strftime("%Y-%m-%d")):
             return result
     return None
