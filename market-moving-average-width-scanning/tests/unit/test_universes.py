@@ -80,6 +80,65 @@ def test_index_membership_never_uses_future_snapshot() -> None:
     assert got.query("date == '2026-07-01'")["snapshot_date"].max() == "2026-06-30"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("list_date", "bad-date"), ("delist_date", "bad-date")],
+)
+def test_all_a_rejects_invalid_non_null_detail_dates(field: str, value: str) -> None:
+    details = stock_detail_fixture()
+    details.loc[0, field] = value
+
+    with pytest.raises(DataContractError, match=f"details {field} must contain valid dates"):
+        build_all_a_membership(
+            "2026-08-11", trade_list_fixture(), daily_status_fixture(),
+            details, calendar_fixture(), 60,
+        )
+
+
+@pytest.mark.parametrize("field", ["trade_list", "daily"])
+def test_all_a_rejects_invalid_non_null_date_values(field: str) -> None:
+    frames = {"trade_list": trade_list_fixture(), "daily": daily_status_fixture()}
+    frames[field].loc[0, "date"] = "bad-date"
+
+    with pytest.raises(DataContractError, match=f"{field} date must contain valid dates"):
+        build_all_a_membership(
+            "2026-08-11", frames["trade_list"], frames["daily"],
+            stock_detail_fixture(), calendar_fixture(), 60,
+        )
+
+
+@pytest.mark.parametrize("bad_date", ["bad-date", None])
+def test_index_membership_rejects_invalid_weight_dates(bad_date: object) -> None:
+    weights = weights_fixture()
+    weights.loc[0, "date"] = bad_date
+
+    with pytest.raises(DataContractError, match="weights date must contain valid dates"):
+        expand_index_membership(weights, ["2026-07-01"])
+
+
+def test_index_membership_rejects_invalid_requested_dates() -> None:
+    with pytest.raises(DataContractError, match="requested date must contain valid dates"):
+        expand_index_membership(weights_fixture(), ["bad-date"])
+
+
+def test_index_membership_is_sorted_by_contract_keys() -> None:
+    weights = pd.DataFrame(
+        {
+            "date": ["2026-07-02", "2026-06-30", "2026-07-02"],
+            "symbol": ["000002.SZ", "000003.SZ", "000001.SZ"],
+            "weight": [1.0, 1.0, 1.0],
+        }
+    )
+
+    got = expand_index_membership(weights, ["2026-07-03", "2026-07-01"])
+
+    assert list(zip(got["date"], got["symbol"])) == [
+        ("2026-07-01", "000003.SZ"),
+        ("2026-07-03", "000001.SZ"),
+        ("2026-07-03", "000002.SZ"),
+    ]
+
+
 def test_index_memberships_require_exact_four_universe_keys() -> None:
     weights = {universe: weights_fixture() for universe in ("hs300", "zz500", "chinext", "star50")}
 
