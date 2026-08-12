@@ -55,11 +55,29 @@ def _require_complete_universes(value: object) -> Mapping[str, object]:
     return value
 
 
-def _require_complete_indices(value: object) -> list[Mapping[str, object]]:
+def _benchmark_label_sets(symbols: object, names: object) -> list[set[str]]:
+    expected: list[set[str]] = []
+    if isinstance(symbols, Mapping):
+        expected.extend([{str(key) for key in symbols}, {str(value) for value in symbols.values()}])
+    elif isinstance(symbols, Sequence) and not isinstance(symbols, (str, bytes)):
+        expected.append({str(value) for value in symbols})
+    if isinstance(names, Mapping):
+        expected.extend([{str(key) for key in names}, {str(value) for value in names.values()}])
+    elif isinstance(names, Sequence) and not isinstance(names, (str, bytes)):
+        expected.append({str(value) for value in names})
+    return [labels for labels in expected if len(labels) == 5]
+
+
+def _require_complete_indices(
+    value: object, symbols: object, names: object = None,
+) -> list[Mapping[str, object]]:
     records = _records(value)
     labels = [record.get("benchmark_index", record.get("universe", record.get("label"))) for record in records]
     if len(records) != 5 or any(not isinstance(label, str) or not label for label in labels) or len(set(labels)) != 5:
         raise DataContractError("report requires five unique benchmark-index records")
+    configured = _benchmark_label_sets(symbols, names)
+    if not configured or set(labels) not in configured:
+        raise DataContractError("report benchmark labels do not match configured symbols or names")
     return records
 
 
@@ -90,8 +108,9 @@ def render_universe_sections(universes: object, phrases: Mapping[str, str] | Non
 
 def render_index_comparison(
     comparison: object, phrases: Mapping[str, str] | None = None,
+    *, benchmark_symbols: object = None, benchmark_names: object = None,
 ) -> list[str]:
-    records = _require_complete_indices(comparison)
+    records = _require_complete_indices(comparison, benchmark_symbols, benchmark_names)
     lines = ["## 五个指数比较"]
     for record in records:
         label = record.get("benchmark_index", record.get("universe", record.get("label", "")))
@@ -107,14 +126,22 @@ def render_markdown(
     *,
     phrases: Mapping[str, str] | None = None,
     structure_phrases: Mapping[str, str] | None = None,
+    benchmark_names: object = None,
 ) -> str:
     """Render only payload facts plus fixed section labels and disclaimer."""
     universes = _require_complete_universes(payload.get("universes"))
-    _require_complete_indices(payload.get("index_comparison"))
+    _require_complete_indices(
+        payload.get("index_comparison"), payload.get("benchmark_symbols"),
+        benchmark_names if benchmark_names is not None else payload.get("benchmark_names"),
+    )
     lines = ["# 市场均线宽度报告", "", f"数据日期：{payload['date']}", ""]
     lines.extend(_render_collection("摘要", payload.get("cross_universe_state", {})))
     lines.extend(render_universe_sections(universes, phrases or STATE_PHRASES))
-    lines.extend(render_index_comparison(payload.get("index_comparison", []), structure_phrases or STRUCTURE_PHRASES))
+    lines.extend(render_index_comparison(
+        payload.get("index_comparison", []), structure_phrases or STRUCTURE_PHRASES,
+        benchmark_symbols=payload.get("benchmark_symbols"),
+        benchmark_names=benchmark_names if benchmark_names is not None else payload.get("benchmark_names"),
+    ))
     lines.extend(_render_collection("两两差异", payload.get("pairwise_spreads", [])))
     lines.extend(_render_collection("分化", payload.get("divergences", payload.get("cross_universe_state", {}))))
     lines.extend(_render_collection("证据", [e for record in _records(payload.get("universes", {})) for e in _records(record.get("evidence", []))]))

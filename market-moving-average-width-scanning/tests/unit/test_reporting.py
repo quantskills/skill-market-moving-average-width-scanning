@@ -51,6 +51,33 @@ def test_report_uses_supplied_state_and_structure_phrase_mappings() -> None:
 
 
 @pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda payload: payload["index_comparison"][0].update(benchmark_index="WRONG"),
+        lambda payload: payload.update(benchmark_symbols=[f"OTHER{i}" for i in range(5)]),
+    ],
+)
+def test_report_rejects_index_labels_not_matching_configured_benchmarks(mutate) -> None:
+    payload = _complete_payload()
+    mutate(payload)
+
+    with pytest.raises(DataContractError, match="benchmark"):
+        render_markdown(payload)
+
+
+def test_report_accepts_configured_benchmark_names_as_index_labels() -> None:
+    payload = _complete_payload()
+    payload["benchmark_symbols"] = [f"IDX{i}" for i in range(5)]
+    payload["benchmark_names"] = {f"name{i}": f"IDX{i}" for i in range(5)}
+    payload["index_comparison"] = [
+        {"date": "2026-08-11", "benchmark_index": f"name{i}", "status": "aligned"}
+        for i in range(5)
+    ]
+
+    assert "name0" in render_markdown(payload)
+
+
+@pytest.mark.parametrize(
     "field, mutate",
     [
         ("universes", lambda value: {**value, "all_a": None}),

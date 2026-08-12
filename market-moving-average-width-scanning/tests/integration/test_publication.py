@@ -117,6 +117,23 @@ def test_publish_rejects_parquet_that_fails_canonical_reread(tmp_path, monkeypat
         publish_result(_result(), tmp_path)
 
 
+@pytest.mark.parametrize("mutation, message", [
+    (lambda frame: frame.assign(unexpected=1), "schema"),
+    (lambda frame: frame.rename(columns={frame.columns[-1]: "wrong_column"}), "schema"),
+])
+def test_publish_rejects_extra_or_wrong_reread_parquet_schema(
+    tmp_path, monkeypatch, mutation, message,
+) -> None:
+    real_read = publisher.pd.read_parquet
+
+    def mutate_schema(path, *args, **kwargs):
+        return mutation(real_read(path, *args, **kwargs))
+
+    monkeypatch.setattr(publisher.pd, "read_parquet", mutate_schema)
+    with pytest.raises(PublicationError, match=message):
+        publish_result(_result(), tmp_path)
+
+
 def test_publish_acquires_exclusive_lock_for_full_operation(tmp_path, monkeypatch) -> None:
     operations = []
     real_flock = publisher.fcntl.flock

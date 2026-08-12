@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Sequence
 import pandas as pd
 
 from market_breadth.breadth.calculator import aggregate_breadth, compute_security_mas
@@ -164,6 +165,7 @@ def assemble_pipeline_result(
     comparison: pd.DataFrame,
     spreads: pd.DataFrame,
     settings: Settings,
+    benchmark_symbols: Sequence[str] = (),
 ) -> PipelineResult:
     quality = breadth[["date", "universe", "coverage", "quality_flag"]].copy()
     payloads: dict[str, dict[str, object]] = {}
@@ -191,7 +193,7 @@ def assemble_pipeline_result(
             for _, row in current_spreads.iterrows()
         ]
         payloads[date] = build_daily_payload(
-            date, settings, [], universes, comparisons, spreads_payload,
+            date, settings, list(benchmark_symbols), universes, comparisons, spreads_payload,
             {"date": date, "status": "pass"}, {"date": date, "status": "pass"},
         )
     dates = pd.to_datetime(breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d")
@@ -217,7 +219,10 @@ def calculate_range(inputs: NormalizedInputs, settings: Settings) -> PipelineRes
     market = _prepare_market_inputs(derived, settings)
     comparison, spreads = compare_markets(market, settings=settings)
     states = classify_all_states(derived, comparison, settings)
-    return assemble_pipeline_result(membership, breadth, derived, states, comparison, spreads, settings)
+    return assemble_pipeline_result(
+        membership, breadth, derived, states, comparison, spreads, settings,
+        benchmark_symbols=list(symbols.values()),
+    )
 
 
 __all__ = [

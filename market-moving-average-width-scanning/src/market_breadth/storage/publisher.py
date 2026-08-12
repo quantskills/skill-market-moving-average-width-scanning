@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 import jsonschema
 import pandas as pd
+import pyarrow as pa
 
 from market_breadth.errors import DataContractError, PublicationError
 from market_breadth.pipeline.common import PipelineResult
@@ -58,11 +59,22 @@ def _write_history(frame: pd.DataFrame, table: str, path: Path, data_date: str) 
     if normalized.empty or pd.to_datetime(normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
         raise DataContractError(f"{table} does not cover publication date {data_date}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    expected_schema = _schema_fingerprint(normalized)
     normalized.to_parquet(path, index=False)
     reread = pd.read_parquet(path)
+    if _schema_fingerprint(reread) != expected_schema:
+        raise DataContractError(f"{table} re-read violates canonical schema")
     reread_normalized = _normalized(reread, table)
     if reread_normalized.empty or pd.to_datetime(reread_normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
         raise DataContractError(f"re-read {table} does not cover publication date {data_date}")
+
+
+def _schema_fingerprint(frame: pd.DataFrame) -> list[dict[str, object]]:
+    schema = pa.Table.from_pandas(frame, preserve_index=False).schema
+    return [
+        {"name": field.name, "type": str(field.type), "nullable": field.nullable}
+        for field in schema
+    ]
 
 
 def write_and_validate_stage(result: PipelineResult, stage: Path) -> None:
