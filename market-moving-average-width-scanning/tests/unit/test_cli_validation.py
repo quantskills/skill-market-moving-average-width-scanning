@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 import market_breadth.cli as cli
+from market_breadth.pipeline.common import PipelineResult
 
 
 class CalendarGateway:
@@ -36,6 +37,18 @@ def test_requested_range_rejects_reversed_and_non_trading_endpoints() -> None:
         cli.validate_requested_range("2026-08-09", "2026-08-11", calendar)
 
 
+def test_requested_range_rejects_current_date_even_when_calendar_contains_it() -> None:
+    calendar = pd.DataFrame({"date": ["2026-08-11", "2026-08-12"], "is_trading_day": [1, 1]})
+    with pytest.raises(ValueError, match="completed trading day"):
+        cli.validate_requested_range("2026-08-12", "2026-08-12", calendar, today=date(2026, 8, 12))
+
+
+def test_requested_range_rejects_calendar_non_trading_rows() -> None:
+    calendar = pd.DataFrame({"date": ["2026-08-11"], "is_trading_day": [0]})
+    with pytest.raises(ValueError, match="completed trading day"):
+        cli.validate_requested_range("2026-08-11", "2026-08-11", calendar, today=date(2026, 8, 12))
+
+
 def test_offline_output_validation_checks_manifest_checksums(tmp_path) -> None:
     output = tmp_path / "output"
     output.mkdir()
@@ -44,9 +57,42 @@ def test_offline_output_validation_checks_manifest_checksums(tmp_path) -> None:
         cli.validate_offline_output(output)
 
 
+def test_offline_output_validation_rejects_symlink_manifest(tmp_path) -> None:
+    output = tmp_path / "output"
+    output.mkdir()
+    target = tmp_path / "manifest.json"
+    target.write_text(json.dumps({"validation_status": "pass", "files": {"latest/report.md": "bad"}}), encoding="utf-8")
+    (output / "MANIFEST.json").symlink_to(target)
+    with pytest.raises(ValueError, match="manifest"):
+        cli.validate_offline_output(output)
+
+
+def test_malformed_config_is_operational_exit_one(tmp_path) -> None:
+    config = tmp_path / "bad.yml"
+    config.write_text("ma_windows: [broken", encoding="utf-8")
+    assert cli.main_validate(["--offline", "--config", str(config)]) == cli.EXIT_OPERATIONAL
+
+
 def test_controlled_exit_codes_are_stable() -> None:
     assert cli.EXIT_VALIDATION == 2
     assert cli.EXIT_OPERATIONAL == 1
+
+
+def test_calculate_result_universe_filter_removes_unselected_rows() -> None:
+    from market_breadth.pipeline.common import filter_result_universes
+
+    rows = pd.DataFrame({"date": ["2026-08-11", "2026-08-11"], "universe": ["all_a", "hs300"]})
+    result = PipelineResult(
+        rows, rows, rows, rows, rows, pd.DataFrame(),
+        {"2026-08-11": {"date": "2026-08-11", "universes": {
+            "all_a": {"date": "2026-08-11", "state": "unknown"},
+            "hs300": {"date": "2026-08-11", "state": "unknown"},
+        }}},
+        rows,
+    )
+    filtered = filter_result_universes(result, ("hs300",))
+    assert set(filtered.breadth["universe"]) == {"hs300"}
+    assert set(filtered.daily_payloads["2026-08-11"]["universes"]) == {"hs300"}
 
 
 def test_daily_scan_forwards_selected_universes(monkeypatch, tmp_path) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections.abc import Mapping, Sequence
 import pandas as pd
 
@@ -220,6 +220,62 @@ def assemble_pipeline_result(
     )
 
 
+def filter_result_universes(result: PipelineResult, universes: Sequence[str]) -> PipelineResult:
+    """Restrict calculated tables and payload collections to selected universes."""
+    selected = tuple(universes)
+    selected_set = set(selected)
+
+    def frame_filter(frame: pd.DataFrame) -> pd.DataFrame:
+        out = frame.copy()
+        if "universe" in out.columns:
+            out = out.loc[out["universe"].isin(selected_set)]
+        if "left_index" in out.columns and "right_index" in out.columns:
+            out = out.loc[out["left_index"].isin(selected_set) & out["right_index"].isin(selected_set)]
+        return out.reset_index(drop=True)
+
+    benchmark_by_universe = {
+        str(row["universe"]): str(row["benchmark_index"])
+        for _, row in result.index_comparison.drop_duplicates("universe").iterrows()
+        if "universe" in result.index_comparison and "benchmark_index" in result.index_comparison
+    }
+    selected_benchmarks = {benchmark_by_universe[name] for name in selected if name in benchmark_by_universe}
+
+    def payload_filter(payload: dict[str, object]) -> dict[str, object]:
+        out = dict(payload)
+        collection = payload.get("universes")
+        if isinstance(collection, dict):
+            out["universes"] = {key: value for key, value in collection.items() if key in selected_set}
+        comparisons = payload.get("index_comparison")
+        if isinstance(comparisons, list):
+            out["index_comparison"] = [
+                record for record in comparisons
+                if isinstance(record, dict)
+                and (record.get("universe") in selected_set or record.get("benchmark_index") in selected_benchmarks)
+            ]
+        spreads = payload.get("pairwise_spreads")
+        if isinstance(spreads, list):
+            out["pairwise_spreads"] = [
+                record for record in spreads
+                if isinstance(record, dict)
+                and record.get("left_index") in selected_set
+                and record.get("right_index") in selected_set
+            ]
+        out["benchmark_symbols"] = [benchmark_by_universe[name] for name in selected if name in benchmark_by_universe]
+        return out
+
+    return replace(
+        result,
+        universe_membership=frame_filter(result.universe_membership),
+        breadth=frame_filter(result.breadth),
+        derived_indicators=frame_filter(result.derived_indicators),
+        market_states=frame_filter(result.market_states),
+        index_comparison=frame_filter(result.index_comparison),
+        pairwise_spreads=frame_filter(result.pairwise_spreads),
+        daily_payloads={date: payload_filter(payload) for date, payload in result.daily_payloads.items()},
+        quality=frame_filter(result.quality),
+    )
+
+
 def calculate_range(
     inputs: NormalizedInputs,
     settings: Settings,
@@ -247,13 +303,14 @@ def calculate_range(
     comparison, spreads = compare_markets(market, settings=settings)
     comparison["benchmark_index"] = comparison["universe"].map(symbols)
     states = classify_all_states(derived, comparison, settings)
-    return assemble_pipeline_result(
+    result = assemble_pipeline_result(
         membership, breadth, derived, states, comparison, spreads, settings,
         benchmark_symbols=symbols,
     )
+    return filter_result_universes(result, universes) if universes is not None else result
 
 
 __all__ = [
-    "NormalizedInputs", "PipelineResult", "calculate_range", "build_universes",
+    "NormalizedInputs", "PipelineResult", "calculate_range", "build_universes", "filter_result_universes",
     "build_derived_indicators", "classify_all_states", "assemble_pipeline_result",
 ]

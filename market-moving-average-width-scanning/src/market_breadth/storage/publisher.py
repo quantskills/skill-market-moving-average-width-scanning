@@ -178,6 +178,7 @@ def write_manifest_last(
     start_date: str | None = None,
     end_date: str | None = None,
     output_mode: str = "all",
+    metadata: dict[str, object] | None = None,
 ) -> None:
     root = source.parent
     try:
@@ -187,7 +188,13 @@ def write_manifest_last(
     artifacts = [root / relative for relative in relative_artifacts]
     if not all(path.is_file() for path in artifacts):
         raise DataContractError("stage is missing expected publication files")
-    payload = json.loads((root / "latest" / "market_state.json").read_text(encoding="utf-8"))
+    state_path = root / "latest" / "market_state.json"
+    if state_path.is_file():
+        payload = json.loads(state_path.read_text(encoding="utf-8"))
+    elif metadata is not None:
+        payload = metadata
+    else:
+        raise DataContractError("manifest metadata is missing without market_state.json")
     manifest = {
         "data_date": payload["date"], "generated_at": payload["generated_at"],
         "data_version": payload["data_version"], "rule_version": payload["rule_version"],
@@ -235,6 +242,7 @@ def publish_result(result: PipelineResult, production_root: Path, *, output_mode
                 start_date=result.start_date,
                 end_date=result.end_date,
                 output_mode=output_mode,
+                metadata=_latest_payload(result),
             )
         except Exception as exc:
             _restore_publication(production_root, backup)

@@ -141,15 +141,30 @@ def resolve_completed_trading_date(gateway, *, today: date_type | None = None) -
     return completed[-1]
 
 
-def validate_requested_range(start_date: str, end_date: str, calendar: pd.DataFrame) -> tuple[str, str]:
+def validate_requested_range(
+    start_date: str,
+    end_date: str,
+    calendar: pd.DataFrame,
+    *,
+    today: date_type | None = None,
+) -> tuple[str, str]:
     start = iso_date(start_date)
     end = iso_date(end_date)
     if start > end:
         raise ValueError("start date must not be after end date")
     if not isinstance(calendar, pd.DataFrame) or "date" not in calendar:
         raise ValueError("calendar must contain a date column")
-    dates = pd.to_datetime(calendar["date"], errors="coerce").dt.strftime("%Y-%m-%d")
-    if dates.isna().any() or start not in set(dates) or end not in set(dates):
+    parsed = pd.to_datetime(calendar["date"], errors="coerce")
+    if parsed.isna().any():
+        raise ValueError("range endpoints must be completed trading days")
+    if "is_trading_day" in calendar:
+        trading = pd.to_numeric(calendar["is_trading_day"], errors="coerce").eq(1)
+    else:
+        trading = pd.Series(True, index=calendar.index)
+    current = today or date_type.today()
+    dates = parsed.dt.strftime("%Y-%m-%d")
+    completed = set(dates.loc[trading & parsed.dt.date.lt(current)])
+    if start not in completed or end not in completed:
         raise ValueError("range endpoints must be completed trading days")
     return start, end
 
@@ -165,7 +180,7 @@ def _sha256(path: Path) -> str:
 def validate_offline_output(root: Path) -> dict[str, object]:
     root = _checked_directory(root, "output")
     manifest_path = root / "MANIFEST.json"
-    if not manifest_path.is_file():
+    if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("manifest is missing")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -211,7 +226,12 @@ def validate_offline_output(root: Path) -> dict[str, object]:
 
 def _load_settings(path: Path | None):
     from market_breadth.config import load_settings
-    return load_settings(_checked_file(path or _default_config_path(), "config"))
+    try:
+        return load_settings(_checked_file(path or _default_config_path(), "config"))
+    except ConfigurationError:
+        raise
+    except (OSError, TypeError, ValueError, UnicodeDecodeError) as exc:
+        raise ConfigurationError("configuration is malformed") from exc
 
 
 def _scan_args(args, gateway, settings):

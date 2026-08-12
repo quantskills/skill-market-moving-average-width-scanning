@@ -155,3 +155,18 @@ def test_publish_json_mode_keeps_valid_json_manifest_subset(tmp_path) -> None:
     assert (tmp_path / "latest/market_state.json").is_file()
     assert not (tmp_path / "latest/report.md").exists()
     assert not any((tmp_path / "history").iterdir())
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("markdown", {"latest/report.md"}),
+    ("parquet", {
+        "history/universe_membership.parquet", "history/breadth.parquet",
+        "history/derived_indicators.parquet", "history/market_states.parquet",
+        "history/index_comparison.parquet", "history/pairwise_spreads.parquet",
+    }),
+])
+def test_publish_non_json_modes_do_not_require_market_state(tmp_path, mode, expected) -> None:
+    publish_result(_result(), tmp_path, output_mode=mode)
+    manifest = json.loads((tmp_path / "MANIFEST.json").read_text())
+    assert set(manifest["files"]) == expected
+    assert manifest["output_mode"] == mode
