@@ -6,11 +6,76 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from market_breadth.errors import DataContractError
 from market_breadth.models import Settings
 from market_breadth.state_engine.scoring import ARRANGEMENT_SCORES, heat_score
+
+_REQUIRED_CLASSIFIER_COLUMNS = {
+    "date",
+    "coverage",
+    "ma20_percentile",
+    "ma60_percentile",
+    "ma20_change_5d",
+    "ma20_change_20d",
+    "ma60_change_5d",
+    "index_return_20d",
+    "peak_decay",
+    "cross_market_divergence",
+    "cross_confirmation",
+    "arrangement",
+}
+_REQUIRED_NUMERIC_COLUMNS = {
+    "coverage",
+    "ma20_percentile",
+    "ma60_percentile",
+    "ma20_change_5d",
+    "ma20_change_20d",
+    "ma60_change_5d",
+    "index_return_20d",
+    "cross_confirmation",
+}
+_OPTIONAL_NUMERIC_COLUMNS = {
+    "ma20_breadth",
+    "ma60_breadth",
+    "speed_percentile",
+    "speed_pct",
+    "ma20_change_5d_percentile",
+    "breadth_change_5d_percentile",
+}
+
+
+def _validate_classifier_inputs(frame: pd.DataFrame) -> None:
+    if not isinstance(frame, pd.DataFrame):
+        raise DataContractError("classifier input must be a pandas DataFrame")
+    missing = sorted(_REQUIRED_CLASSIFIER_COLUMNS.difference(frame.columns))
+    if missing:
+        raise DataContractError(
+            "classifier frame missing required columns: " + ", ".join(missing)
+        )
+
+    invalid: list[str] = []
+    for column in sorted(_REQUIRED_NUMERIC_COLUMNS | _OPTIONAL_NUMERIC_COLUMNS):
+        if column not in frame.columns:
+            continue
+        values = frame[column]
+        numeric = pd.to_numeric(values, errors="coerce")
+        invalid_values = values.map(
+            lambda value: isinstance(value, (bool, np.bool_))
+        )
+        invalid_values |= numeric.isna() & (
+            values.isna() if column in _REQUIRED_NUMERIC_COLUMNS else ~values.isna()
+        )
+        invalid_values |= numeric.notna() & ~np.isfinite(numeric.astype(float))
+        if invalid_values.any():
+            invalid.append(column)
+    if invalid:
+        raise DataContractError(
+            "classifier numeric inputs must be finite numeric values: "
+            + ", ".join(invalid)
+        )
 
 
 def candidate_states(row: Mapping[str, float], settings: Settings) -> list[str]:
@@ -220,6 +285,7 @@ def _confidence(row: Mapping[str, Any], evidence: list[dict[str, Any]], margin: 
 
 def classify_state(frame: pd.DataFrame, settings: Settings) -> pd.DataFrame:
     """Add candidate, confirmed, quality, confidence, evidence, and warnings."""
+    _validate_classifier_inputs(frame)
     out = _normalise_dates(frame)
     candidates: list[str] = []
     evidence_values: list[list[dict[str, Any]]] = []

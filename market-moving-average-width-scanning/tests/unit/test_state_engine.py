@@ -153,3 +153,38 @@ def test_confirmation_is_independent_for_interleaved_universes() -> None:
     got = classify_state(pd.DataFrame(rows), settings())
 
     assert got["confirmed_state"].tolist() == ["state_uncertain", "state_uncertain", "bottom_repair", "bottom_repair"]
+
+
+def test_confirmation_is_independent_for_rule_and_data_versions() -> None:
+    rows = [
+        {**_row("2026-08-12"), "universe": "all_a", "rule_version": "v1", "data_version": "d1"},
+        {**_row("2026-08-12"), "universe": "all_a", "rule_version": "v2", "data_version": "d2"},
+        {**_row("2026-08-13"), "universe": "all_a", "rule_version": "v1", "data_version": "d1"},
+        {**_row("2026-08-13"), "universe": "all_a", "rule_version": "v2", "data_version": "d2"},
+    ]
+
+    got = classify_state(pd.DataFrame(rows), settings())
+
+    assert got["confirmed_state"].tolist() == ["state_uncertain", "state_uncertain", "bottom_repair", "bottom_repair"]
+
+
+def test_classifier_rejects_non_finite_numeric_inputs() -> None:
+    for column in ("coverage", "ma20_percentile", "cross_confirmation"):
+        row = _row("2026-08-13")
+        row[column] = float("nan")
+        with pytest.raises(DataContractError, match="finite numeric"):
+            classify_state(pd.DataFrame([row]), settings())
+
+    row = _row("2026-08-13")
+    row["speed_percentile"] = float("inf")
+    with pytest.raises(DataContractError, match="finite numeric"):
+        classify_state(pd.DataFrame([row]), settings())
+
+
+def test_classifier_lists_all_missing_required_columns() -> None:
+    frame = pd.DataFrame([_row("2026-08-13")]).drop(
+        columns=["coverage", "arrangement", "cross_confirmation"]
+    )
+
+    with pytest.raises(DataContractError, match="arrangement.*coverage.*cross_confirmation"):
+        classify_state(frame, settings())

@@ -35,7 +35,14 @@ between `coverage_block_below` and `coverage_warn_below`, and `blocked` below
 no confidence value; it also resets the confirmation run, so blocked rows can
 never contribute to a later confirmation. Warning rows retain their state but
 receive a direct coverage penalty. State inputs are normalized to ISO dates,
-sorted chronologically, and duplicate state keys are rejected.
+sorted chronologically, and duplicate state keys are rejected. Required
+classifier columns are validated before classification, and all supplied
+numeric inputs used by rules or scoring must be finite.
+
+Confirmation scope is independent for each `(universe, rule_version,
+data_version)` stream. Rows from different universes or rule/data versions can
+never satisfy the same consecutive confirmation run. When a scope column is
+not present, the remaining available scope defines the stream.
 
 ## Heat score
 
