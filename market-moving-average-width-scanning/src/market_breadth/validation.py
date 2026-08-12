@@ -163,16 +163,34 @@ def check_golden_hashes() -> ValidationCheck:
     return _check("golden_hashes", run)
 
 
-def run_offline_validation() -> list[ValidationCheck]:
+def check_publication_artifacts(root: Path) -> ValidationCheck:
+    def run() -> str:
+        # Keep the artifact validator in the CLI module so the offline gate and
+        # the public validation command share exactly the same safety checks.
+        from .cli import validate_offline_output
+
+        manifest = validate_offline_output(root)
+        return f"{manifest['output_mode']} publication artifacts valid"
+
+    return _check("offline_publication_artifacts", run)
+
+
+def run_offline_validation(output: Path | None = None) -> list[ValidationCheck]:
     checks = [
         check_default_config(), check_fixture_schemas(), check_universe_eligibility(),
         check_breadth_invariants(), check_prior_only_percentile(), check_causal_stability(),
         check_state_evidence(), check_daily_json_schema(), check_golden_hashes(),
     ]
+    if output is not None:
+        checks.append(check_publication_artifacts(output))
     if not all(check.passed for check in checks):
-        failed = ", ".join(check.name for check in checks if not check.passed)
+        failed = "; ".join(
+            f"{check.name}: {check.message}"
+            for check in checks
+            if not check.passed
+        )
         raise ValidationError(f"offline validation failed: {failed}")
     return checks
 
 
-__all__ = ["ValidationCheck", "run_offline_validation"]
+__all__ = ["ValidationCheck", "check_publication_artifacts", "run_offline_validation"]

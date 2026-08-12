@@ -196,6 +196,31 @@ def test_offline_without_output_still_checks_config() -> None:
     assert cli.main_validate(["--offline"]) == cli.EXIT_SUCCESS
 
 
+def test_offline_output_path_validates_publication_artifacts(tmp_path, capsys) -> None:
+    output = tmp_path / "malformed-publication"
+    output.mkdir()
+
+    assert cli.main_validate(["--offline", "--output", str(output)]) == cli.EXIT_VALIDATION
+    report = capsys.readouterr().out
+    assert "offline_publication_artifacts" in report
+    assert "manifest is missing" in report
+
+
+def test_offline_failure_reports_each_check_message(monkeypatch) -> None:
+    import market_breadth.validation as validation
+
+    monkeypatch.setattr(
+        validation,
+        "check_fixture_schemas",
+        lambda: validation.ValidationCheck(
+            "fixture_schemas", False, "fixture has malformed publication columns"
+        ),
+    )
+
+    with pytest.raises(validation.ValidationError, match="fixture has malformed publication columns"):
+        validation.run_offline_validation()
+
+
 def test_backfill_anniversary_start_normalizes_to_completed_calendar_date() -> None:
     calendar = pd.DataFrame({
         "date": ["2023-08-11", "2023-08-12", "2023-08-13", "2023-08-14"],

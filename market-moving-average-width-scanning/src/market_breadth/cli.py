@@ -428,7 +428,7 @@ def main_validate(argv: Sequence[str] | None = None) -> int:
         _load_settings(args.config)
         if args.offline:
             from market_breadth.validation import run_offline_validation
-            checks = run_offline_validation()
+            checks = run_offline_validation(args.output)
             print("offline validation: PASS")
             for check in checks:
                 print(f"  {check.name}: {check.message}")
