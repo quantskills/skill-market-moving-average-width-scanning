@@ -1,0 +1,13 @@
+{
+  "date": "2026-08-11",
+  "data_version": "real-v1",
+  "rule_version": "breadth-rules-v1",
+  "price_mode": "unadjusted",
+  "generated_at": "2026-08-11T08:00:00+00:00",
+  "benchmark_symbols": ["000300.SH", "000905.SH"],
+  "universes": {"all_a": {"state": "neutral"}},
+  "index_comparison": [],
+  "pairwise_spreads": [],
+  "cross_universe_state": {},
+  "data_quality": {"status": "pass"}
+}

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["date", "data_version", "rule_version", "price_mode", "generated_at", "benchmark_symbols", "universes", "index_comparison", "pairwise_spreads", "cross_universe_state", "data_quality"],
+  "properties": {
+    "date": {"type": "string", "format": "date"},
+    "data_version": {"type": "string", "minLength": 1},
+    "rule_version": {"type": "string", "minLength": 1},
+    "price_mode": {"type": "string", "enum": ["unadjusted"]},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "benchmark_symbols": {"type": "array", "items": {"type": "string"}},
+    "universes": {"type": ["array", "object"]},
+    "index_comparison": {"type": ["array", "object"]},
+    "pairwise_spreads": {"type": ["array", "object"]},
+    "cross_universe_state": {"type": ["array", "object"]},
+    "data_quality": {"type": ["array", "object"]}
+  },
+  "$defs": {
+    "evidence_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {"type": "string", "format": "date"},
+        "universe": {"type": "string"},
+        "benchmark_index": {"type": "string"},
+        "left_index": {"type": "string"},
+        "right_index": {"type": "string"},
+        "ma_window": {"type": "integer"},
+        "rule_version": {"type": "string"},
+        "state": {"type": "string"},
+        "reason": {"type": "string"},
+        "value": {},
+        "evidence": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
