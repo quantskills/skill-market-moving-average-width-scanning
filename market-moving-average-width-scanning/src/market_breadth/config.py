@@ -79,8 +79,8 @@ def load_settings(path: Path) -> Settings:
         raise ValueError("rule_version must be a non-empty string")
     if not isinstance(data["data_version"], str) or not data["data_version"]:
         raise ValueError("data_version must be a non-empty string")
-    if data["price_mode"] != "unadjusted":
-        raise ValueError("price_mode must be 'unadjusted'")
+    if data["price_mode"] != "qfq":
+        raise ValueError("price_mode must be 'qfq'")
 
     ma_windows = _windows(data["ma_windows"], "ma_windows")
     change_windows = _windows(data["change_windows"], "change_windows")

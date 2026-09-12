@@ -56,9 +56,10 @@ def compute_security_mas(prices: pd.DataFrame, windows: Sequence[int]) -> pd.Dat
     out = out.sort_values(["symbol", "date"], kind="mergesort").reset_index(drop=True)
     for window in windows:
         ma_col = f"ma{window}"
-        out[ma_col] = out.groupby("symbol", sort=False)["close"].transform(
-            lambda values: values.rolling(window, min_periods=window).mean()
-        )
+        ma = (out.groupby("symbol", sort=False)["close"]
+              .rolling(window, min_periods=window).mean()
+              .reset_index(level=0, drop=True))
+        out[ma_col] = ma.reindex(out.index)
         above_col = f"above_ma{window}"
         out[above_col] = out["close"].gt(out[ma_col]).astype("boolean")
         out.loc[out[ma_col].isna(), above_col] = pd.NA
@@ -98,40 +99,115 @@ def aggregate_breadth(
         validate="many_to_one",
     )
 
-    rows = []
-    for (date, universe), group in joined.groupby(["date", "universe"], sort=True):
-        eligible_count = len(group)
-        for window in windows:
-            ma_col = f"ma{window}"
-            above_col = f"above_ma{window}"
-            if ma_col not in group or above_col not in group:
-                raise DataContractError(f"security_mas missing columns for window {window}")
-            calculable = group[ma_col].notna()
-            calculable_count = int(calculable.sum())
-            above_ma_count = int(group.loc[calculable, above_col].eq(True).sum())
-            rows.append(
-                {
-                    "date": date,
-                    "universe": universe,
-                    "ma_window": window,
-                    "eligible_count": eligible_count,
-                    "calculable_count": calculable_count,
-                    "above_ma_count": above_ma_count,
-                    "breadth": (
-                        above_ma_count / calculable_count if calculable_count else pd.NA
-                    ),
-                    "coverage": calculable_count / eligible_count,
-                    "quality_flag": (
-                        None if calculable_count else "no_calculable_members"
-                    ),
-                }
-            )
+    # Validate that all required MA columns exist for all windows
+    for window in windows:
+        ma_col = f"ma{window}"
+        above_col = f"above_ma{window}"
+        if ma_col not in joined.columns or above_col not in joined.columns:
+            raise DataContractError(f"security_mas missing columns for window {window}")
 
+    # Build long table by concatenating each window's slice
+    long_rows = []
+    for window in windows:
+        ma_col = f"ma{window}"
+        above_col = f"above_ma{window}"
+        window_slice = joined[["date", "universe", ma_col, above_col]].copy()
+        window_slice["ma_window"] = window
+        window_slice.rename(columns={ma_col: "ma", above_col: "above"}, inplace=True)
+        long_rows.append(window_slice)
+
+    long = pd.concat(long_rows, ignore_index=True)
+
+    # Create categorical for ma_window with proper ordering (for internal use only)
+    ma_window_cat = pd.Categorical(long["ma_window"], categories=windows, ordered=True)
+
+    # Calculate eligible_count per (date, universe)
+    eligible_per_group = joined.groupby(["date", "universe"]).size()
+    long = long.merge(
+        eligible_per_group.reset_index(name="eligible_count"),
+        on=["date", "universe"],
+        how="left",
+    )
+
+    # Vectorized calculations
+    long["calculable"] = long["ma"].notna()
+
+    # ``above`` is a pandas nullable ``boolean`` column.  Combining a nullable
+    # BooleanArray with a plain-bool Series via ``&`` hits a pandas kernel bug
+    # (observed on 2.3.x) that silently returns all-False on large frames — the
+    # per-day universe is small enough in tests to mask it but the full ~8M-row
+    # long table triggers it, zeroing every ``above_ma_count``.  Materialize the
+    # mask as a NumPy plain-bool array first (NA -> False, i.e. not-above) so the
+    # ``&`` and the groupby-sum operate on stable dtypes.
+    above_true = long["above"].to_numpy(dtype=bool, na_value=False)
+    long["above_hit"] = above_true & long["calculable"].to_numpy()
+
+    # Group aggregations using categorical for proper ordering
+    grouped = long.groupby([long["date"], long["universe"], ma_window_cat], sort=False, observed=True)
+    calculable_count = grouped["calculable"].sum().astype("int64")
+    above_ma_count = grouped["above_hit"].sum().astype("int64")
+
+    # Build result with proper dtype handling
+    result = (
+        long[["date", "universe", "ma_window", "eligible_count"]]
+        .drop_duplicates()
+        .reset_index(drop=True)
+    )
+    # Convert ma_window back to int64
+    result["ma_window"] = result["ma_window"].astype("int64")
+
+    result["calculable_count"] = result.apply(
+        lambda row: int(
+            calculable_count.get((row["date"], row["universe"], row["ma_window"]), 0)
+        ),
+        axis=1,
+    )
+    result["above_ma_count"] = result.apply(
+        lambda row: int(above_ma_count.get((row["date"], row["universe"], row["ma_window"]), 0)),
+        axis=1,
+    )
+
+    # Calculate coverage (always float64)
+    result["coverage"] = result["calculable_count"] / result["eligible_count"]
+
+    # Determine if any row has no calculable members
+    has_no_calculable = (result["calculable_count"] == 0).any()
+
+    # Build breadth and quality_flag with dtype handling
+    if has_no_calculable:
+        # Use object dtype for breadth and pd.NA for missing values
+        result["breadth"] = result.apply(
+            lambda row: (
+                row["above_ma_count"] / row["calculable_count"]
+                if row["calculable_count"] > 0
+                else pd.NA
+            ),
+            axis=1,
+        )
+        result["breadth"] = result["breadth"].astype("object")
+    else:
+        # All calculable, use pure float64
+        result["breadth"] = result.apply(
+            lambda row: (
+                row["above_ma_count"] / row["calculable_count"]
+                if row["calculable_count"] > 0
+                else np.nan
+            ),
+            axis=1,
+        )
+
+    result["quality_flag"] = result["calculable_count"].apply(
+        lambda count: None if count > 0 else "no_calculable_members"
+    )
+    result["quality_flag"] = result["quality_flag"].astype("object")
+
+    # Reorder columns
     columns = [
         "date", "universe", "ma_window", "eligible_count", "calculable_count",
         "above_ma_count", "breadth", "coverage", "quality_flag",
     ]
-    result = pd.DataFrame(rows, columns=columns)
+    result = result[columns]
+
     if not result.empty:
         if not (result["above_ma_count"] <= result["calculable_count"]).all():
             raise DataContractError("breadth invariant violated: above_ma_count")

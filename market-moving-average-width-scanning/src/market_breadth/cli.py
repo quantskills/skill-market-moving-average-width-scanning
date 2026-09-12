@@ -198,7 +198,7 @@ def validate_offline_output(root: Path) -> dict[str, object]:
     root = _checked_directory(root, "output")
     allowed_root_entries = {
         "MANIFEST.json", "MANIFEST.example.json", "SKILL.md", ".publish.lock",
-        ".validation", "latest", "history", "validation",
+        ".validation", "latest", "history", "validation", "entries",
     }
     unexpected_root_entries = (
         sorted(path.name for path in root.iterdir() if path.name not in allowed_root_entries)

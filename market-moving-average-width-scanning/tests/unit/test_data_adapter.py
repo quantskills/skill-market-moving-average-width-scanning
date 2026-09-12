@@ -86,7 +86,7 @@ def test_token_expiry_refreshes_and_retries(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("code", [500001, 500010])
-def test_rate_limit_codes_retry_with_bounded_waits(monkeypatch, code) -> None:
+def test_rate_limit_codes_wait_a_full_window_before_retry(monkeypatch, code) -> None:
     calls = 0
     waits = []
 
@@ -98,9 +98,13 @@ def test_rate_limit_codes_retry_with_bounded_waits(monkeypatch, code) -> None:
         return "ok"
 
     monkeypatch.setattr("market_breadth.data_adapter.retry.time.sleep", waits.append)
+    monkeypatch.setenv("MB_RATE_LIMIT_WAIT", "60")
+    # Per-minute rate limits only clear when the window rolls over, so each retry
+    # waits a full window rather than the short exponential backoff used for
+    # transient network errors.
     assert _call_with_retry(operation, base_wait=2.0) == "ok"
     assert calls == 3
-    assert waits == [2.0, 4.0]
+    assert waits == [60.0, 60.0]
 
 
 def test_network_errors_retry_with_wait_cap(monkeypatch) -> None:
@@ -186,5 +190,14 @@ def test_index_weights_forwards_sdk_date_format(monkeypatch) -> None:
     )
     PandaDataGateway().index_weights("000300.SH", "2026-01-01", "20260811")
 
+    # Daily constituent snapshots are chunked to stay under the per-response
+    # quota; every chunk boundary must still be forwarded as SDK YYYYMMDD, with
+    # the first chunk anchored at the requested start and the last at the end.
+    assert calls, "index_weights must issue at least one request"
+    assert all(
+        len(call["start_date"]) == 8 and call["start_date"].isdigit()
+        and len(call["end_date"]) == 8 and call["end_date"].isdigit()
+        for call in calls
+    )
     assert calls[0]["start_date"] == "20260101"
-    assert calls[0]["end_date"] == "20260811"
+    assert calls[-1]["end_date"] == "20260811"

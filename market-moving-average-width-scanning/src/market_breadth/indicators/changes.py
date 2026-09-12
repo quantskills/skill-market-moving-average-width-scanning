@@ -4,25 +4,29 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
 
 
 def trailing_percentile(series: pd.Series, window: int) -> pd.Series:
     """Return each value's percentile among exactly the preceding observations."""
     _validate_window(window, "window")
-    result = pd.Series(np.nan, index=series.index, dtype=float)
-    for i in range(window, len(series)):
-        history = series.iloc[i - window : i].dropna()
-        current = series.iloc[i]
-        if len(history) == window and pd.notna(current):
-            result.iloc[i] = float(history.le(current).mean())
-    return result
+    vals = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+    n = len(vals)
+    out = np.full(n, np.nan)
+    if n > window:
+        prior = sliding_window_view(vals, window)[0:n-window]
+        cur = vals[window:n]
+        valid = ((~np.isnan(prior)).sum(1) == window) & ~np.isnan(cur)
+        frac = ((prior <= cur[:, None]) & ~np.isnan(prior)).sum(1) / window
+        out[window:n] = np.where(valid, frac, np.nan)
+    return pd.Series(out, index=series.index, dtype=float)
 
 
 def _grouped_trailing_percentile(
     frame: pd.DataFrame, column: str, window: int
 ) -> pd.Series:
     result = pd.Series(np.nan, index=frame.index, dtype=float)
-    for _, group in frame.groupby(["universe", "ma_window"], sort=False):
+    for _, group in frame.groupby(["universe", "ma_window"], sort=False, observed=True):
         values = trailing_percentile(group[column], window)
         result.loc[group.index] = values.to_numpy()
     return result
@@ -55,7 +59,7 @@ def add_change_metrics(
     if frame.duplicated(["universe", "ma_window", "date"]).any():
         raise ValueError("duplicate change metric keys: universe,ma_window,date")
     out = frame.sort_values(["universe", "ma_window", "date"]).copy()
-    grouped = out.groupby(["universe", "ma_window"], sort=False)["breadth"]
+    grouped = out.groupby(["universe", "ma_window"], sort=False, observed=True)["breadth"]
     for window in windows:
         out[f"breadth_change_{window}d"] = grouped.diff(window)
     out["breadth_slope_5d"] = out["breadth_change_5d"] / 5.0

@@ -12,7 +12,7 @@ from test_pipeline_consistency import FakeGateway
 
 def _settings() -> Settings:
     return Settings(
-        rule_version="rules-v1", data_version="data-v1", price_mode="unadjusted",
+        rule_version="rules-v1", data_version="data-v1", price_mode="qfq",
         ma_windows=(5, 20, 60, 120), percentile_window=20, change_windows=(5, 20),
         min_listing_days=1, coverage_block_below=0.9, coverage_warn_below=0.95,
         low_percentile=0.1, high_percentile=0.9, confirm_days=2,

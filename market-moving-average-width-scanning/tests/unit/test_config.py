@@ -12,7 +12,7 @@ CONFIG = Path("market-moving-average-width-scanning/config/defaults.yml")
 def test_default_settings_are_versioned() -> None:
     settings = load_settings(CONFIG)
     assert settings.rule_version == "breadth-rules-v1"
-    assert settings.price_mode == "unadjusted"
+    assert settings.price_mode == "qfq"
     assert settings.ma_windows == (5, 20, 60, 120)
     assert settings.percentile_window == 250
     assert settings.benchmark_names["all_a"] == "中证全指"

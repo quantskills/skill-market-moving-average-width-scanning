@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import http.client
 import logging
+import os
 import time
 from collections.abc import Callable
 from typing import TypeVar
@@ -18,10 +20,30 @@ TOKEN_EXPIRED_CODE = "200004"
 RATE_LIMIT_CODES = {"500001", "500010"}
 
 
+def _env_int(name: str, default: int) -> int:
+    """Read a positive integer override from the process environment."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = int(raw)
+    return value if value > 0 else default
+
+
+def _env_float(name: str, default: float) -> float:
+    """Read a non-negative float override from the process environment."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = float(raw)
+    return value if value >= 0 else default
+
+
 def date_chunks(
-    start_date: str, end_date: str, *, max_calendar_days: int = 1460
+    start_date: str, end_date: str, *, max_calendar_days: int | None = None
 ) -> list[tuple[str, str]]:
     """Return inclusive date ranges whose endpoint difference is bounded."""
+    if max_calendar_days is None:
+        max_calendar_days = _env_int("MB_CHUNK_DAYS", 1460)
     if max_calendar_days < 0:
         raise ValueError("max_calendar_days must be non-negative")
     start = pd.Timestamp(start_date)
@@ -42,7 +64,9 @@ def sdk_date(value: str) -> str:
     return pd.Timestamp(value).strftime("%Y%m%d")
 
 
-def symbol_batches(symbols: list[str], *, batch_size: int = 200) -> list[list[str]]:
+def symbol_batches(symbols: list[str], *, batch_size: int | None = None) -> list[list[str]]:
+    if batch_size is None:
+        batch_size = _env_int("MB_BATCH_SIZE", 200)
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
     ordered = sorted(set(symbols))
@@ -50,14 +74,24 @@ def symbol_batches(symbols: list[str], *, batch_size: int = 200) -> list[list[st
 
 
 def _call_with_retry(
-    fn: Callable[..., T], *, attempts: int = 6, base_wait: float = 1.0,
+    fn: Callable[..., T], *, attempts: int | None = None, base_wait: float | None = None,
     refresh_auth: Callable[[], object] | None = None, **kwargs: object
 ) -> T:
+    if attempts is None:
+        attempts = _env_int("MB_RETRY_ATTEMPTS", 6)
+    if base_wait is None:
+        base_wait = _env_float("MB_RETRY_BASE_WAIT", 1.0)
+    max_wait = _env_float("MB_RETRY_MAX_WAIT", 30.0)
+    # Per-minute rate limits (code 500010) only clear when the calling window
+    # rolls over, so exponential backoff capped at a few seconds never recovers.
+    # Wait out a full window instead; overridable for stricter/looser plans.
+    rate_limit_wait = _env_float("MB_RATE_LIMIT_WAIT", 60.0)
     if attempts <= 0:
         raise ValueError("attempts must be positive")
     if base_wait < 0:
         raise ValueError("base_wait must not be negative")
     for attempt in range(attempts):
+        rate_limited = False
         try:
             return fn(**kwargs)
         except ServiceError as exc:
@@ -74,12 +108,16 @@ def _call_with_retry(
                 and not any(rate_code in message for rate_code in RATE_LIMIT_CODES)
             ) or attempt + 1 == attempts:
                 raise
+            rate_limited = True
             logger.warning("PandaData rate limit; retrying attempt %d", attempt + 2)
-        except (TimeoutError, ConnectionError, OSError):
+        except (TimeoutError, ConnectionError, OSError, http.client.HTTPException):
             if attempt + 1 == attempts:
                 raise
             logger.warning("PandaData network error; retrying attempt %d", attempt + 2)
-        time.sleep(min(base_wait * 2**attempt, 30.0))
+        if rate_limited:
+            time.sleep(rate_limit_wait)
+        else:
+            time.sleep(min(base_wait * 2**attempt, max_wait))
     raise AssertionError("retry loop must return or raise")
 
 

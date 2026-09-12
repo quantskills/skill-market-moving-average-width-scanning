@@ -41,6 +41,9 @@ def normalize_daily(raw: pd.DataFrame) -> pd.DataFrame:
     out = renamed[["date", "symbol", "close", "trade_status", "name"]].copy()
     out["date"] = pd.to_datetime(out["date"], errors="raise").dt.strftime("%Y-%m-%d")
     out["close"] = _normalize_close(out["close"])
+    # PandaData encodes trade_status as 0=normal, non-zero=suspended.
+    # Internally the pipeline uses 1=normal, 0=suspended (builder.py excludes != 1).
+    out["trade_status"] = (pd.to_numeric(out["trade_status"], errors="coerce").fillna(-1) == 0).astype(int)
     if out.duplicated(["date", "symbol"]).any():
         raise DataContractError("duplicate daily date+symbol rows")
     return out.sort_values(["symbol", "date"]).reset_index(drop=True)

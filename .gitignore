@@ -7,14 +7,31 @@ htmlcov/
 *.tmp
 *.bak
 .env
-market-moving-average-width-scanning-production/latest/*
-market-moving-average-width-scanning-production/history/*
-market-moving-average-width-scanning-production/validation/*
+
+# OS / editor cruft
+.DS_Store
+
+# Build & packaging artifacts
+build/
+dist/
+*.egg-info/
+
+# Tooling caches
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Generated production output — data and computed results should not be committed
+market-moving-average-width-scanning-production/**/
 market-moving-average-width-scanning-production/.validation/
+market-moving-average-width-scanning-production/.publish.lock
+market-moving-average-width-scanning-production/entries/
 market-moving-average-width-scanning/.cache/
-!market-moving-average-width-scanning-production/latest/.gitkeep
-!market-moving-average-width-scanning-production/history/.gitkeep
-!market-moving-average-width-scanning-production/validation/.gitkeep
+!market-moving-average-width-scanning-production/
+!market-moving-average-width-scanning-production/**/.gitkeep
 !market-moving-average-width-scanning-production/validation/ANALYSIS_REPORT.md
 !market-moving-average-width-scanning-production/validation/manual_sample.csv
 !market-moving-average-width-scanning-production/validation/sampled_checks.csv
+!market-moving-average-width-scanning-production/MANIFEST.json
+!market-moving-average-width-scanning-production/MANIFEST.example.json
+!market-moving-average-width-scanning-production/SKILL.md

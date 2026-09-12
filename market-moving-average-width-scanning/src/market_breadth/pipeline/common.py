@@ -17,7 +17,7 @@ from market_breadth.models import Settings
 from market_breadth.state_engine.classifier import classify_state
 from market_breadth.storage.json_output import build_daily_payload
 from market_breadth.universes.builder import (
-    build_all_a_membership,
+    build_all_a_membership_range,
     expand_index_memberships,
 )
 
@@ -55,22 +55,18 @@ def _dates(inputs: NormalizedInputs) -> list[str]:
 
 def build_universes(inputs: NormalizedInputs, settings: Settings) -> pd.DataFrame:
     dates = _dates(inputs)
-    all_a = [
-        build_all_a_membership(
-            date,
-            inputs.trade_lists[date],
-            inputs.stock_daily,
-            inputs.stock_detail,
-            inputs.calendar,
-            settings.min_listing_days,
-        )
-        for date in dates
-        if date in inputs.trade_lists
-    ]
+    all_a = build_all_a_membership_range(
+        [date for date in dates if date in inputs.trade_lists],
+        inputs.trade_lists,
+        inputs.stock_daily,
+        inputs.stock_detail,
+        inputs.calendar,
+        settings.min_listing_days,
+    )
     index_membership = expand_index_memberships(inputs.index_weights, dates)
-    if not all_a:
+    if all_a.empty:
         return index_membership
-    return pd.concat([*all_a, index_membership], ignore_index=True).sort_values(
+    return pd.concat([all_a, index_membership], ignore_index=True).sort_values(
         ["date", "universe", "symbol"], kind="mergesort"
     ).reset_index(drop=True)
 

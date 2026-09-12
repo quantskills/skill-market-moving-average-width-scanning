@@ -61,12 +61,43 @@ def _latest_payload(result: PipelineResult) -> dict[str, object]:
     return payload
 
 
+def _json_encode_container_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    """JSON-encode object columns whose values are Python containers.
+
+    History frames such as ``market_states`` (``evidence``, ``conflicting_rules``)
+    and ``index_comparison`` (``structure_evidence``, ``leaders``, ``laggards``)
+    carry object columns holding lists/dicts of heterogeneous scalars.  PyArrow
+    cannot infer a stable struct/list type for these (e.g. an ``evidence`` list
+    mixing string labels and numeric values raises "Could not convert '<label>'
+    with type str: tried to convert to double"), so serialize each such column to
+    a deterministic JSON string.  The value round-trips exactly on ``json.loads``
+    and the encoding is applied before the schema fingerprint is computed, so the
+    re-read schema check still matches.
+    """
+    encoded = frame
+    for column in frame.columns:
+        if frame[column].dtype != object:
+            continue
+        non_null = frame[column].dropna()
+        if non_null.empty or not isinstance(non_null.iloc[0], (list, dict, tuple, set)):
+            continue
+        if encoded is frame:
+            encoded = frame.copy()
+        encoded[column] = frame[column].map(
+            lambda value: None
+            if value is None or (isinstance(value, float) and pd.isna(value))
+            else json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        )
+    return encoded
+
+
 def _write_history(frame: pd.DataFrame, table: str, path: Path, data_date: str) -> None:
     normalized = _normalized(frame.copy(), table)
     if normalized.empty and table != "pairwise_spreads":
         raise DataContractError(f"{table} does not cover publication date {data_date}")
     if not normalized.empty and pd.to_datetime(normalized["date"]).dt.strftime("%Y-%m-%d").max() != data_date:
         raise DataContractError(f"{table} does not cover publication date {data_date}")
+    normalized = _json_encode_container_columns(normalized)
     path.parent.mkdir(parents=True, exist_ok=True)
     expected_schema = _schema_fingerprint(normalized)
     normalized.to_parquet(path, index=False)

@@ -14,7 +14,7 @@ def settings() -> Settings:
     return Settings(
         rule_version="rules-v1",
         data_version="data-v1",
-        price_mode="unadjusted",
+        price_mode="qfq",
         ma_windows=(5, 20, 60, 120),
         percentile_window=20,
         change_windows=(5, 20),

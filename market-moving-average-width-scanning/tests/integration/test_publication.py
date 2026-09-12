@@ -30,7 +30,7 @@ def _result(marker: str = "new", *, duplicate: bool = False) -> PipelineResult:
         states = pd.concat([states, states], ignore_index=True)
     payload = {
         "date": "2026-08-11", "data_version": "data-v1", "rule_version": "rules-v1",
-        "price_mode": "unadjusted", "generated_at": "2026-08-11T08:00:00+00:00",
+        "price_mode": "qfq", "generated_at": "2026-08-11T08:00:00+00:00",
         "benchmark_symbols": [f"IDX{i}" for i in range(5)],
         "universes": {
             universe: {"date": "2026-08-11", "state": "unknown"}

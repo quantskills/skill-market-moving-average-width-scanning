@@ -56,6 +56,10 @@ def fetch_and_normalize(
 ) -> NormalizedInputs:
     calendar = gateway.trade_calendar(start_date, end_date)
     dates = trading_dates_between(calendar, start_date, end_date)
+    # ``get_trade_list`` is capped at one date per response by the plan quota
+    # (~5k rows ≈ the full daily universe), so the tradable universe must be
+    # enumerated per date.  The expensive fan-out lives in ``stock_daily`` /
+    # ``index_weights`` instead, both collapsed to far fewer calls.
     trade_lists = {date: gateway.trade_list(date) for date in dates}
     symbols = sorted({str(symbol) for frame in trade_lists.values() for symbol in frame["symbol"]})
     stock_detail = gateway.stock_detail(symbols)
@@ -88,13 +92,22 @@ def slice_result_dates(result: PipelineResult, dates: set[str]) -> PipelineResul
         values = pd.to_datetime(frame["date"], errors="coerce").dt.strftime("%Y-%m-%d")
         return frame.loc[values.isin(dates)].reset_index(drop=True)
 
+    sliced_breadth = sliced(result.breadth)
+    # ``start_date``/``end_date`` describe the actual coverage of the result's
+    # breadth frame (matching ``calculate_range``), so recompute them from the
+    # sliced dates.  Passing through the pre-slice values would let a narrow
+    # publish window inherit the full cached range and make MANIFEST misreport
+    # its coverage.
+    breadth_dates = pd.to_datetime(sliced_breadth["date"], errors="coerce").dt.strftime("%Y-%m-%d")
     return PipelineResult(
-        sliced(result.universe_membership), sliced(result.breadth),
+        sliced(result.universe_membership), sliced_breadth,
         sliced(result.derived_indicators), sliced(result.market_states),
         sliced(result.index_comparison), sliced(result.pairwise_spreads),
         {date: result.daily_payloads[date] for date in sorted(dates) if date in result.daily_payloads},
         sliced(result.quality),
-        result.revision_reason, result.source_revision, result.start_date, result.end_date,
+        result.revision_reason, result.source_revision,
+        breadth_dates.min() if not breadth_dates.empty else None,
+        breadth_dates.max() if not breadth_dates.empty else None,
     )
 
 
@@ -236,6 +249,25 @@ def run_backfill(
         start_date = start_date or (pd.Timestamp(end_date) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
     if pd.Timestamp(start_date) > pd.Timestamp(end_date):
         raise ValueError("start date must not be after end date")
+
+    # Check for a cached result that already covers the full requested range.
+    if output_root is not None:
+        cached = load_persisted_result(output_root, settings, universes=universes)
+        if cached is not None:
+            full_result, envelope = cached
+            cached_end = str(envelope.get("date_end", ""))
+            cached_start = str(envelope.get("date_start", ""))
+            if cached_end >= end_date and cached_start <= start_date:
+                import logging
+                logging.getLogger(__name__).info(
+                    "backfill: cache hit (covers %s–%s), skipping data fetch", cached_start, cached_end
+                )
+                # Determine requested_dates from calendar without a full remote fetch.
+                cal_start = (pd.Timestamp(start_date) - pd.DateOffset(years=4)).strftime("%Y-%m-%d")
+                calendar = gateway.trade_calendar(cal_start, end_date)
+                requested_dates = trading_dates_between(calendar, start_date, end_date)
+                return slice_result_dates(full_result, set(requested_dates))
+
     warmup_rows = max(settings.ma_windows) + settings.percentile_window + max(settings.change_windows)
     calendar = gateway.trade_calendar(
         (pd.Timestamp(start_date) - pd.DateOffset(years=4)).strftime("%Y-%m-%d"), end_date

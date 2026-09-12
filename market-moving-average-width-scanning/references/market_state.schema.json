@@ -7,7 +7,7 @@
     "date": {"type": "string", "format": "date"},
     "data_version": {"type": "string", "minLength": 1},
     "rule_version": {"type": "string", "minLength": 1},
-    "price_mode": {"type": "string", "enum": ["unadjusted"]},
+    "price_mode": {"type": "string", "enum": ["qfq"]},
     "generated_at": {"type": "string", "format": "date-time"},
     "benchmark_symbols": {"type": "array", "items": {"type": "string"}},
     "universes": {"$ref": "#/$defs/payload_collection"},

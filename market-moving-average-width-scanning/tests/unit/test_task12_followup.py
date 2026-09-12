@@ -20,7 +20,7 @@ from market_breadth.storage.cache import cache_key, read_cache, validate_cache, 
 def _settings() -> Settings:
     return Settings(
         rule_version="rules-v1", data_version="data-v1", source_revision="source-v1",
-        price_mode="unadjusted", ma_windows=(5, 20, 60, 120), percentile_window=20,
+        price_mode="qfq", ma_windows=(5, 20, 60, 120), percentile_window=20,
         change_windows=(5, 20), min_listing_days=1, coverage_block_below=0.8,
         coverage_warn_below=0.9, low_percentile=0.1, high_percentile=0.9,
         confirm_days=2, arrangement_tolerance=0.01, peak_lookback=20,
@@ -154,7 +154,7 @@ def test_prepare_market_inputs_uses_configured_peak_parameters(monkeypatch) -> N
     })
     settings = Settings(
         rule_version="rules-v1", data_version="data-v1", source_revision="source-v7",
-        price_mode="unadjusted", ma_windows=(20,), percentile_window=20,
+        price_mode="qfq", ma_windows=(20,), percentile_window=20,
         change_windows=(5, 20), min_listing_days=1, coverage_block_below=0.8,
         coverage_warn_below=0.9, low_percentile=0.1, high_percentile=0.9,
         confirm_days=2, arrangement_tolerance=0.01, peak_lookback=7,

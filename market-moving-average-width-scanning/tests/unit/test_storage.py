@@ -246,7 +246,7 @@ def test_json_and_csv_atomic_writes_use_distinct_temp_names(tmp_path, monkeypatc
 
 
 def test_daily_json_rejects_invalid_reference_evidence(golden_market_state) -> None:
-    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "qfq"}
     quality = {"status": "pass", "evidence": [{
         "metric": "ma20_breadth", "value": 0.2, "threshold": 0.3, "direction": "below",
         "source_date": "not-a-date", "supporting": True,
@@ -258,14 +258,14 @@ def test_daily_json_rejects_invalid_reference_evidence(golden_market_state) -> N
 
 
 def test_daily_json_enforces_date_format(golden_market_state) -> None:
-    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "qfq"}
     with pytest.raises(Exception, match="date"):
         build_daily_payload("2026-99-99", settings, [], {}, [], [], {}, {})
 
 
 @pytest.mark.parametrize("field", ["confidence", "breadth", "coverage"])
 def test_daily_json_bounds_nested_numeric_fields(golden_market_state, field) -> None:
-    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "qfq"}
     universes = {"all_a": {"date": "2026-08-11", "state": "neutral", field: 1.01}}
     with pytest.raises(Exception, match=field):
         build_daily_payload("2026-08-11", settings, [], universes, [], [], {}, {"date": "2026-08-11", "status": "pass"})
@@ -273,7 +273,7 @@ def test_daily_json_bounds_nested_numeric_fields(golden_market_state, field) -> 
 
 @pytest.mark.parametrize("missing", ["threshold", "direction"])
 def test_daily_json_requires_evidence_threshold_and_direction(golden_market_state, missing) -> None:
-    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "qfq"}
     evidence = {
         "metric": "ma20_breadth", "value": 0.2, "threshold": 0.3, "direction": "below",
         "source_date": "2026-08-11", "supporting": True,
@@ -295,7 +295,7 @@ def test_json_output_converts_infinities_to_null(tmp_path, value) -> None:
 
 
 def test_daily_json_requires_nested_record_date(golden_market_state) -> None:
-    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "unadjusted"}
+    settings = {"data_version": "real-v1", "rule_version": "breadth-rules-v1", "price_mode": "qfq"}
     with pytest.raises(Exception, match="date"):
         build_daily_payload("2026-08-11", settings, [], {"all_a": {"state": "neutral"}}, [], [], {}, {})
 
