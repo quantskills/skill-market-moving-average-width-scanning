@@ -13,8 +13,8 @@ metadata:
 
 # Market Moving-Average Width Scanning
 
-This Community Project is a research-only QuantSkills skill maintained by
-`WesleyWu2020`. It measures how many eligible securities trade above trailing
+This independent, unreviewed Community Project is a research-only QuantSkills
+skill maintained by `WesleyWu2020`. It measures how many eligible securities trade above trailing
 simple moving averages, then combines breadth, index behavior, cross-market
 structure, and causal peak evidence into auditable daily artifacts.
 
@@ -79,8 +79,9 @@ not investment advice**.
 
 ## Community status and license
 
-This is an independent Community Project; it is not an official endorsement by
-PandaData, any exchange, index provider, QuantSkills, or WesleyWu2020. It is
+This Community Project has not been officially reviewed, certified, or approved
+by QuantSkills. It is not an official, endorsed, or production-ready offering
+of PandaData, any exchange, index provider, QuantSkills, or WesleyWu2020. It is
 licensed under GPL-3.0-only. See [LICENSE](LICENSE).
 
 Agents should read the applicable runtime file, this root document, the inner
