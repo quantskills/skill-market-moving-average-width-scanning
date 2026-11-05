@@ -7,7 +7,7 @@ name = "market-moving-average-width-scanning"
 version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
-  "panda_data>=0.0.12",
+  "panda_data==1.0.6",
   "pandas>=2.0",
   "numpy>=1.24",
   "pyarrow>=14",

@@ -87,3 +87,7 @@ licensed under GPL-3.0-only. See [LICENSE](LICENSE).
 Agents should read the applicable runtime file, this root document, the inner
 skill contract, and—when answering from published data—the production lookup
 contract.
+
+## Pandadata compatibility
+
+[Pandadata 1.0.6 compatibility](references/pandadata-compatibility.md) — exact SDK baseline, validation scope, and shared guidance for all supported agent runtimes.
