@@ -109,3 +109,6 @@ Every use of a published result must identify its artifact data date and state:
 - Upstream repository: [skill-market-moving-average-width-scanning](https://github.com/quantskills/skill-market-moving-average-width-scanning)
 - Maintainer: `WesleyWu2020`
 - License: GPL-3.0-only; see [LICENSE](LICENSE)
+
+
+Pandadata compatibility maintenance: [abgyjaguo](https://github.com/abgyjaguo). Existing authorship is retained.

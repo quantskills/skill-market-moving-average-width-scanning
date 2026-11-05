@@ -90,3 +90,6 @@ manifest 哈希。低覆盖率、未来成分快照、无效价格、重复主�
 - 上游仓库：[skill-market-moving-average-width-scanning](https://github.com/quantskills/skill-market-moving-average-width-scanning)
 - 维护者：`WesleyWu2020`
 - 许可证：GPL-3.0-only，见 [LICENSE](LICENSE)
+
+
+Pandadata 兼容维护：[abgyjaguo](https://github.com/abgyjaguo)，保留原项目作者署名。
